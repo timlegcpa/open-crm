@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { Download, Loader2, FileWarning } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { isEdgeError } from '@/lib/edge';
 import { getErrorMessage } from '@/lib/errors';
 import { readPreviewText } from '../lib/previewSource';
 import { CSV_MIME, TEXT_MIME, XLSX_MIME, isPdf, isPreviewable, isWordDoc } from './mime';
@@ -65,6 +66,7 @@ export default function PreviewSurface({
   const [preview, setPreview] = useState<{ url: string; mimeType: string; filename: string; blob?: Blob } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [locked, setLocked] = useState(false);
 
   // Latest-ref rather than deps: the effect must fire on docId ONLY (one
   // caller passes an inline arrow for onLoadPreview, so listing it would
@@ -105,6 +107,7 @@ export default function PreviewSurface({
       .catch((err) => {
         if (!cancelled) {
           setError(getErrorMessage(err, 'The preview could not be loaded.'));
+          setLocked(isEdgeError(err) && err.status === 423);
           setLoading(false);
         }
       });
@@ -135,9 +138,11 @@ export default function PreviewSurface({
         <div className="flex flex-col items-center justify-center h-full gap-2 p-4 text-center">
           <FileWarning className="w-8 h-8 text-muted-foreground" />
           <p className="text-sm text-muted-foreground">{error}</p>
-          <Button size="sm" variant="outline" onClick={() => onDownload(docId)}>
-            Download instead
-          </Button>
+          {!locked && (
+            <Button size="sm" variant="outline" onClick={() => onDownload(docId)}>
+              Download instead
+            </Button>
+          )}
         </div>
       )}
 

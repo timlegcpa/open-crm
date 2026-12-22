@@ -269,9 +269,9 @@ export function createEsignArm(deps: EsignArmDeps): EsignArm {
         );
         envelopeId = envelope.id;
         const fileName = stripControl(input.document.filename).slice(0, MAX_FILE_NAME) || 'document.pdf';
-        const added = await addDocument({ db, storage, pdf: deps.pdf }, { envelopeId, fileName, bytes: () => Promise.resolve(bytes) }, log);
-        await run('document source write', db.from('esign_envelope_documents')
-          .update({ source_client_document_id: input.document.id }).eq('id', added.document.id));
+        const added = await addDocument({ db, storage, pdf: deps.pdf }, {
+          envelopeId, fileName, sourceDocumentId: input.document.id, bytes: () => Promise.resolve(bytes),
+        }, log);
         for (const [order, s] of input.signers.entries()) {
           const linked = await insertSigner({ db, piiKey: deps.piiKey }, {
             envelopeId, email: s.email, firstName: s.firstName, lastName: s.lastName, role: s.role, order, contactId: input.contactId, phone: s.phone,

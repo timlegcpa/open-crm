@@ -341,6 +341,15 @@ page says faxing is not set up and nothing else changes.
   filed fax is visible to that contact in their portal.
 - Sinch's own copy is deleted once a fax is settled here.
 
+### Virus scan
+
+Optional. A small worker (`scripts/scan-worker.mjs`, no dependencies) on a machine of yours
+streams each stored document into [ClamAV](https://www.clamav.net) and reports back. A file with a
+virus in it is locked everywhere and you are emailed once. Set `DOCUMENT_SCAN_SECRET` and run the
+worker: [docs/configuration.md](docs/configuration.md#virus-scan) has the steps. Until then
+nothing changes, and a file is never held back for not having been scanned. ClamAV finds known
+viruses only.
+
 ### Content-Security-Policy reports
 
 To see what your Content-Security-Policy blocks, have the host that serves the app send these

@@ -1,6 +1,7 @@
 // esign-upload-document: a source PDF into a draft envelope. Owner only.
 //
-// Multipart (fields `file`, `envelope_id`, `file_name`), never base64 in JSON: base64
+// Multipart (fields `file`, `envelope_id`, `file_name` and, for a PDF already filed for
+// a contact, that document's `document_id`), never base64 in JSON: base64
 // held four copies of a large file in memory before anything checked it. The bytes must
 // start %PDF (verifyMagicBytes), load in pdf-lib (an encrypted PDF is refused) and hold
 // 1 to 200 pages, and the envelope may hold at most 200 live pages in all, because a
@@ -17,17 +18,19 @@ import { createHandler, HttpError } from '../_shared/handler.ts';
 import { isUuid } from '../_shared/http.ts';
 import type { Logger, LogSink } from '../_shared/log.ts';
 import { MAX_UPLOAD_BYTES, verifyMagicBytes } from '../_shared/magic-bytes.ts';
-import { call, countOf, maybeOne, type EsignDb } from '../esign-finalize-envelope/lib/db.ts';
+import { call, countOf, maybeOne, run, type EsignDb } from '../esign-finalize-envelope/lib/db.ts';
 import { badRequest, envelopeNotFound, notDraft, rpcRefusal } from '../esign-finalize-envelope/lib/errors.ts';
 import type { PdfTools } from '../esign-finalize-envelope/lib/pdf.ts';
 import type { EsignStorage } from '../esign-finalize-envelope/lib/storage.ts';
 import { stripControl } from '../esign-finalize-envelope/lib/text.ts';
 
-/** multipart/form-data: file (application/pdf), envelope_id, file_name. */
+/** multipart/form-data: file (application/pdf), envelope_id, file_name, and optionally document_id. */
 export interface UploadDocumentRequest {
   file: File;
   envelope_id: string;
   file_name: string;
+  /** The stored document this is a copy of: a virus found in it later locks the envelope too. */
+  document_id?: string;
 }
 
 export interface UploadDocumentResponse {
@@ -71,7 +74,7 @@ const field = (form: FormData, name: string) => {
  */
 export async function addDocument(
   deps: Pick<UploadDocumentDeps, 'db' | 'storage' | 'pdf' | 'newId'>,
-  input: { envelopeId: string; fileName: string; bytes(): Promise<Uint8Array> },
+  input: { envelopeId: string; fileName: string; sourceDocumentId: string | null; bytes(): Promise<Uint8Array> },
   log: Logger,
 ): Promise<UploadDocumentResponse> {
   const { envelopeId, fileName } = input;
@@ -123,6 +126,10 @@ export async function addDocument(
     }
     throw rpcRefusal(err) ?? err;
   }
+  if (input.sourceDocumentId) {
+    await run('document source write', deps.db.from('esign_envelope_documents')
+      .update({ source_client_document_id: input.sourceDocumentId }).eq('id', documentId));
+  }
 
   return {
     document: { id: documentId, file_name: fileName, page_count: pageCount, order: inserted.document_order },
@@ -141,14 +148,15 @@ export function createUploadDocumentHandler(deps: UploadDocumentDeps): (req: Req
     async handle({ body, json, log }) {
       const file = body.get('file');
       const envelopeId = field(body, 'envelope_id');
+      const sourceDocumentId = field(body, 'document_id');
       const fileName = stripControl(field(body, 'file_name') ?? '');
-      if (!(file instanceof Blob) || !isUuid(envelopeId) || fileName.length < 1 || fileName.length > MAX_FILE_NAME) {
+      if (!(file instanceof Blob) || !isUuid(envelopeId) || (sourceDocumentId !== null && !isUuid(sourceDocumentId)) || fileName.length < 1 || fileName.length > MAX_FILE_NAME) {
         throw badRequest();
       }
       if (file.type !== 'application/pdf') throw badRequest('Only PDF files can be signed.', 'not_pdf');
       if (file.size === 0 || file.size > MAX_UPLOAD_BYTES) throw badRequest('The PDF must be under 25 MB.', 'file_too_large');
 
-      const response = await addDocument(deps, { envelopeId, fileName, bytes: async () => new Uint8Array(await file.arrayBuffer()) }, log);
+      const response = await addDocument(deps, { envelopeId, fileName, sourceDocumentId, bytes: async () => new Uint8Array(await file.arrayBuffer()) }, log);
       return json(200, response);
     },
   });

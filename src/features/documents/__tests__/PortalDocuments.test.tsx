@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
+import { EdgeError } from '@/lib/edge';
 import type { ClientDocument, ClientFolder, Section } from '../types';
 
 const h = vi.hoisted(() => ({
@@ -209,6 +211,22 @@ describe('from a cloud drive', () => {
       vi.unstubAllEnvs();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('a locked file', () => {
+  it('is listed like any other, and says only that it cannot be opened when it is asked for', async () => {
+    const said = vi.spyOn(toast, 'error');
+    h.download.mockRejectedValueOnce(new EdgeError('invalid', { status: 423, code: 'document_locked', message: "This file can't be opened." }));
+    h.width = 360;
+    await open();
+    fireEvent.click(screen.getByRole('button', { name: 'Folders' }));
+    fireEvent.click(await tree().findByRole('button', { name: 'Folders in Receipts' }));
+    fireEvent.click(tree().getByRole('button', { name: 'March' }));
+    fireEvent.keyDown(await screen.findByRole('button', { name: 'Actions for Lunch.pdf' }), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Download' }));
+    await waitFor(() => expect(said).toHaveBeenCalledWith('The download did not start', expect.objectContaining({ description: "This file can't be opened." })));
+    expect(JSON.stringify(said.mock.calls) + document.body.textContent).not.toMatch(/virus|infected|scan/i);
   });
 });
 

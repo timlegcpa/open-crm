@@ -15,6 +15,9 @@
 - **Requests**: add items after sending, ask for bank details (stored encrypted), and send a
   request to a contact's spouse or partner.
 - **Work board**: issues inside a card, and a setting for how long a card stays in Done.
+- **A virus scan of stored documents** (optional). Run the included worker beside ClamAV, and a
+  file with a known virus in it is locked everywhere and you are emailed once
+  ([Virus scan](docs/configuration.md#virus-scan)).
 - **Client portal**: a documents explorer with folders and previews, and uploads from Dropbox or
   Google Drive (each optional).
 
@@ -51,5 +54,5 @@ npm run build
 Publish the new `dist/` as you did before. Then **connect your assistant again**: it can do more
 than you approved, so the old connection stops working.
 
-Fax, Dropbox and Google Drive stay off until you add their settings
+Fax, the virus scan, Dropbox and Google Drive stay off until you add their settings
 ([Configuration](docs/configuration.md)).

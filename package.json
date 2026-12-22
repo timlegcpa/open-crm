@@ -20,6 +20,7 @@
     "deno:check": "deno check supabase/functions/**/index.ts",
     "deno:lint": "deno lint supabase/functions",
     "dev:bootstrap": "node scripts/dev-bootstrap.mjs",
+    "scan:worker": "node scripts/scan-worker.mjs",
     "schedules:install": "node scripts/install-schedules.mjs",
     "demo:seed": "node scripts/demo-seed.mjs"
   },

@@ -2605,7 +2605,10 @@ describe('mcp_read_request_answers, mcp_list_documents and mcp_read_document', (
     expect(out.one.truncated).toBe(true);
     // A limit below 1 is clamped to 1, never "everything".
     expect(out.clamped.count).toBe(1);
-    expect(Object.keys(out.one.documents[0]).sort()).toEqual(['category', 'created_at', 'file_size', 'filename', 'folder_path', 'held_by', 'id', 'mime_type', 'reviewed']);
+    expect(Object.keys(out.one.documents[0]).sort()).toEqual([
+      'active_content_flags', 'category', 'created_at', 'file_size', 'filename', 'folder_path', 'held_by', 'id', 'injection_flags', 'injection_risk',
+      'locked', 'mime_type', 'reviewed',
+    ]);
     expect(out.missing).toBeNull();
     expect(out.rows.map((r) => r.details)).toEqual([
       { source: 'mcp', contact_id: contactB, returned: 1 }, { source: 'mcp', contact_id: contactB, returned: 1 },
@@ -2627,6 +2630,7 @@ describe('mcp_read_request_answers, mcp_list_documents and mcp_read_document', (
     expect(out.ok).toEqual({
       outcome: 'ok', document_id: out.text, contact_id: contactB, filename: 'notes.txt', mime_type: 'text/plain',
       storage_path: `${contactB}/notes.txt.enc`, encryption_status: 'encrypted', encryption_iv: 'aXYtMDEyMzQ1Njc4',
+      injection_risk: 'none', injection_flags: [], active_content_flags: [],
     });
     expect(out.refused).toEqual({ outcome: 'not_text', mime_type: 'application/pdf' });
     expect(out.missing).toEqual({ outcome: 'not_found' });

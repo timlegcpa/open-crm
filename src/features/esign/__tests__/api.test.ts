@@ -335,6 +335,7 @@ describe('importing a stored document', () => {
     await importStoredDocument('env-1', 'd');
     const form = state.invokeEdge.mock.calls[0][1] as FormData;
     expect(String(form.get('file_name'))).toHaveLength(200);
+    expect(form.get('document_id')).toBe('d');
     expect((form.get('file') as File).type).toBe('application/pdf');
   });
 });

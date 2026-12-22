@@ -1,10 +1,12 @@
 import { createClient } from '@supabase/supabase-js';
 import { authorizeOwner, supabaseClients } from '../_shared/auth.ts';
 import { loadConfig } from '../_shared/config.ts';
+import { createScanAlerts, scanConfigured } from '../_shared/document-scan-alerts.ts';
 import { renderEmail } from '../_shared/email-layout.ts';
 import { createLogger } from '../_shared/log.ts';
 import { createOrgLoader } from '../_shared/organization.ts';
 import { createOutbound, isValidEmail, readOutboundEnv } from '../_shared/outbound.ts';
+import { loadOwnerEmail } from '../_shared/owner.ts';
 import { fetchAllPaged, PAGE_SIZE } from '../_shared/paging.ts';
 import { createDigestHandler, type ActivityRow, type MessageCount, type ViewWindow } from './handler.ts';
 
@@ -14,6 +16,13 @@ const server = clients.service;
 const org = createOrgLoader({ db: server, supabaseUrl: config.supabaseUrl });
 const outbound = createOutbound({ env: readOutboundEnv((name) => Deno.env.get(name)), db: server });
 const log = createLogger('send-portal-digest');
+const scanAlerts = createScanAlerts({
+  db: server,
+  loadOrg: () => org.load(),
+  ownerEmail: () => loadOwnerEmail(server),
+  sendEmail: (message) => outbound.sendEmail(message),
+  siteUrl: config.siteUrl,
+});
 
 interface NameParts {
   first_name: string | null;
@@ -103,6 +112,11 @@ Deno.serve(
     },
 
     org: () => org.load(),
+
+    async scanEmails() {
+      await scanAlerts.infected();
+      await scanAlerts.stalled(scanConfigured(Deno.env.get('DOCUMENT_SCAN_SECRET')));
+    },
 
     async recipient() {
       const { data: setting } = await server.from('app_settings').select('value').eq('key', 'portal_digest').maybeSingle();

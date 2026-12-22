@@ -49,6 +49,17 @@ describe('DownloadPage', () => {
       expect(screen.queryByRole('button')).toBeNull();
     });
 
+  it('a locked file says only that it cannot be opened', async () => {
+    publicEdgeFetch.mockResolvedValueOnce(answer(200, { state: 'ready', filename: 'Agreement.pdf', file_size: 3 }));
+    show();
+    publicEdgeFetch.mockResolvedValueOnce(answer(423, { error: "This file can't be opened.", code: 'document_locked' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Download' }));
+    expect(await screen.findByText("This file can't be opened")).toBeInTheDocument();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/virus|infected/i);
+    expect(downloadBlob).not.toHaveBeenCalled();
+  });
+
   it('a link with no token asks nothing; a server error can be tried again', async () => {
     window.location.hash = '';
     const { unmount } = show();

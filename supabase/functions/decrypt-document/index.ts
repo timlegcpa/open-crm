@@ -2,14 +2,14 @@ import { createClient } from '@supabase/supabase-js';
 import { authorizeClient, authorizeOwner, supabaseClients } from '../_shared/auth.ts';
 import { loadConfig } from '../_shared/config.ts';
 import { decryptDocument, importAesKey } from '../_shared/crypto.ts';
+import { createDocumentDoor } from '../_shared/document-door.ts';
 import { checkUserLimit } from '../_shared/rate-limit.ts';
 import { createDecryptDocumentHandler, type StoredDocument } from './handler.ts';
-
-const BUCKET = 'client-documents';
 
 const config = loadConfig((name) => Deno.env.get(name));
 const clients = supabaseClients(createClient, config);
 const server = clients.service;
+const door = createDocumentDoor(server);
 
 // Refuse to start without a usable key: anything but exactly 32 bytes of base64 throws here.
 const DOCUMENT_KEY = Deno.env.get('DOCUMENT_ENCRYPTION_KEY') ?? '';
@@ -32,19 +32,11 @@ Deno.serve(
       return (data as StoredDocument | null) ?? null;
     },
 
-    async getObject(path) {
-      const { data, error } = await server.storage.from(BUCKET).download(path);
-      if (error) throw error;
-      return new Uint8Array(await data.arrayBuffer());
-    },
+    getObject: (path) => door.read(path),
 
     decrypt: (ciphertext, iv) => decryptDocument(ciphertext, iv, DOCUMENT_KEY),
 
-    async signedUrl(path, seconds) {
-      const { data, error } = await server.storage.from(BUCKET).createSignedUrl(path, seconds);
-      if (error) throw error;
-      return data.signedUrl;
-    },
+    signedUrl: (path, seconds) => door.sign(path, seconds),
 
     async recordActivity(activity) {
       const { error } = await server.from('client_activity_log').insert({ ...activity, action: 'document_download' });

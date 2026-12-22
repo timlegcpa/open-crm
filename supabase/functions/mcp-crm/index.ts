@@ -2,6 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import { supabaseClients } from '../_shared/auth.ts';
 import { loadConfig } from '../_shared/config.ts';
 import { createContactDeleteOps } from '../_shared/contact-delete.ts';
+import { createDocumentDoor } from '../_shared/document-door.ts';
 import { createFaxSender } from '../_shared/fax-send.ts';
 import { createOrgLoader } from '../_shared/organization.ts';
 import { createOutbound, readOutboundEnv } from '../_shared/outbound.ts';
@@ -24,14 +25,11 @@ const { service } = supabaseClients(createClient, config);
 const org = createOrgLoader({ db: service, supabaseUrl: config.supabaseUrl });
 const outbound = createOutbound({ env: readOutboundEnv((name) => Deno.env.get(name)), db: service });
 const sinch = readSinchConfig((name) => Deno.env.get(name));
+const door = createDocumentDoor(service);
 const privileged = createPrivilegedOps({
   piiKey: Deno.env.get('PII_ENCRYPTION_KEY')?.trim() || null,
   documentKey: Deno.env.get('DOCUMENT_ENCRYPTION_KEY')?.trim() || null,
-  async download(path) {
-    const { data, error } = await service.storage.from('client-documents').download(path);
-    if (error) throw error;
-    return new Uint8Array(await data.arrayBuffer());
-  },
+  download: (path) => door.read(path),
   async upload(path, bytes) {
     const { error } = await service.storage
       .from('client-documents')

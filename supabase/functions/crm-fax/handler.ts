@@ -43,6 +43,7 @@ const SEND_REFUSED: Record<string, [number, string]> = {
   not_pdf: [422, 'Only a PDF can be faxed.'],
   too_large: [413, 'That file is too large to fax. The limit is 20 MB.'],
   unreadable: [500, 'That document could not be opened. Nothing was sent.'],
+  locked: [423, 'That document is locked: the virus scan found something in it. Nothing was sent.'],
   unreachable: [502, 'The fax service did not accept the sign-in. Nothing was sent.'],
   changed: [409, 'That document changed while it was being read. Nothing was sent. Try again.'],
   id_taken: [409, 'That request was already used for another fax. Nothing was sent.'],

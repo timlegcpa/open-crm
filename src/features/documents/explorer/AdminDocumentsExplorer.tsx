@@ -39,6 +39,7 @@ import ExplorerToolbar from './ExplorerToolbar';
 import UploadDropZone from './UploadDropZone';
 import { CreateButtons } from './ExplorerToolbar';
 import UploadProgressBar from './UploadProgressBar';
+import { ScanBadge } from '../ScanBadge';
 import DocumentViewer from '../viewer/DocumentViewer';
 import RenameDialog from './RenameDialog';
 import MoveDialog from './MoveDialog';
@@ -741,6 +742,7 @@ export default function AdminDocumentsExplorer({
                 <DocumentViewer
                   docId={state.previewTarget.id}
                   name={state.previewTarget.name}
+                  badge={state.selectedClientId && <ScanBadge contactId={state.selectedClientId} docId={state.previewTarget.id} />}
                   fallbackMimeType={state.previewTarget.mimeType}
                   onClose={() => state.setPreviewTarget(null)}
                   onDownload={downloadPreviewTarget}
@@ -789,6 +791,7 @@ export default function AdminDocumentsExplorer({
             <DocumentViewer
               docId={state.previewTarget.id}
               name={state.previewTarget.name}
+              badge={state.selectedClientId && <ScanBadge contactId={state.selectedClientId} docId={state.previewTarget.id} />}
               fallbackMimeType={state.previewTarget.mimeType}
               onClose={() => state.setPreviewTarget(null)}
               onDownload={downloadPreviewTarget}

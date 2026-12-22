@@ -146,6 +146,21 @@ which nothing resends. `fax-sync` settles what was sent, brings in what was rece
 with `DOCUMENT_ENCRYPTION_KEY`) and deletes Sinch's copy. It polls because Sinch's callbacks are
 unsigned.
 
+## The document door
+
+`_shared/document-door.ts` is the only code that opens a stored document or signs a link to one.
+It first asks `document_object_locked(bucket, path)`, which says whether the optional virus scan
+found something in that object, or in one it was made from through any number of envelopes. Both buckets' storage
+policies ask the same question for the owner's browser. `src/__tests__/documentDoor.test.ts`
+fails when any other file reads a stored object.
+
+What a scan found (`document_scans`) is kept by the object's path, not on the document's row: copies share an object, rows are
+deleted while it stays, and an object is never overwritten, so a path always holds the bytes that
+were scanned. Only the owner can read it, since a client may read their own
+documents' rows; no role the app uses can lift a lock. `document_copies` records what each envelope
+was made from and outlives it. `document-scan` is the scanner's door
+(`next`, `file`, `result`), and `scripts/scan-worker.mjs` a scanner for it.
+
 ## Addresses nobody has vouched for
 
 `contacts.email_unconfirmed_since` (and `spouse_email_unconfirmed_since`) marks an address the
@@ -207,6 +222,7 @@ test harness:
 | `0023_board_issues` | Issues inside a board card, the owner's setting for how long a card stays in Done, and the AI connector's issue and archive tools. |
 | `0024_mcp_delete_contact` | The check around the AI connector's contact delete: the exact name, the cap of 10 in 24 hours, and the count of what goes. The delete itself is `_shared/contact-delete.ts`, shared with the owner's. |
 | `0025_connector_consent` | The marks on addresses the connector set, applied to its envelopes, and the consent version that covers the tools of 0018 to 0024. |
+| `0026_document_scan` | The optional virus scan: what was found in each stored object, the lock on an infected one and on what was made from it, what the scanner was handed, and the owner's two emails. |
 | `0027_unconfirmed_addresses` | Marks an address from lead intake, keeps a mark on the address list's row, and refuses a portal invitation to a marked address. |
 
 Every migration states the schema's rules in its header, and

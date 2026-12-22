@@ -15,7 +15,7 @@ import { publicEdgeFetch } from '@/lib/publicEdge';
  * nothing in it can run on this site.
  */
 
-type View = 'loading' | 'ready' | 'working' | 'done' | 'used' | 'expired' | 'invalid' | 'rate_limited' | 'error';
+type View = 'loading' | 'ready' | 'working' | 'done' | 'used' | 'expired' | 'invalid' | 'locked' | 'rate_limited' | 'error';
 
 const TITLES: Record<View, string> = {
   loading: 'Your document',
@@ -25,6 +25,7 @@ const TITLES: Record<View, string> = {
   used: 'This link was already used',
   expired: 'This link has expired',
   invalid: 'This link could not be read',
+  locked: "This file can't be opened",
   rate_limited: 'Try again shortly',
   error: 'Something went wrong',
 };
@@ -35,6 +36,7 @@ async function ask(action: 'peek' | 'download', token: string): Promise<{ view: 
   try {
     const res = await publicEdgeFetch('document-link', { method: 'POST', body: { action, token } });
     if (res.ok) return { view: action === 'peek' ? 'ready' : 'done', res };
+    if (res.status === 423) return { view: 'locked' };
     if (res.status === 429) return { view: 'rate_limited' };
     const state = res.status === 410 ? ((await res.json().catch(() => null)) as { state?: unknown } | null)?.state : null;
     return { view: state === 'used' || state === 'expired' || state === 'invalid' ? state : 'error' };
@@ -105,6 +107,7 @@ export function DownloadPage() {
         {view === 'done' && <p className={body}>Look in your downloads folder. The link does not work again; ask {from} for a new one if you need it.</p>}
         {(view === 'used' || view === 'expired') && <p className={body}>Reply to the email and ask {from} for a new link.</p>}
         {view === 'invalid' && <p className={body}>It may have been cut off by your email program. Open the link again from the email, or ask {from} for a new one.</p>}
+        {view === 'locked' && <p className={body}>Reply to the email and ask {from} about it.</p>}
         {(view === 'rate_limited' || view === 'error') && (
           <>
             <p className={body}>{view === 'rate_limited' ? 'There have been too many requests from your network. Try again in a few minutes.' : 'We could not get your document just now.'}</p>
