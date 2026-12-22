@@ -7,7 +7,9 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const auth = vi.hoisted(() => ({ viewing: false }));
-vi.mock('@/lib/auth', () => ({ useAuth: () => ({ isViewAsClientSession: auth.viewing }) }));
+vi.mock('@/lib/auth', () => ({ useAuth: () => ({ isViewAsClientSession: auth.viewing, session: { user: { id: 'ada' } } }) }));
+
+vi.mock('@/lib/supabase', () => ({ getSupabase: () => ({ auth: { onAuthStateChange: () => ({}) } }) }));
 
 import { MAX_FILE_SIZE } from '../lib/documentNames';
 import { googleExportType, nameWithExtension, PICKABLE_EXTENSIONS, readCapped, typeFromName } from '../cloud/files';
@@ -16,6 +18,7 @@ import { downloadFromGoogle } from '../cloud/google';
 
 const LINK = 'https://uc0.dl.dropboxusercontent.com/file.pdf';
 const fetchMock = vi.fn();
+const live = new AbortController().signal;
 const w = window as unknown as Record<string, unknown>;
 const scripts = () => [...document.querySelectorAll<HTMLScriptElement>('script[src]')].map((s) => s.src);
 const settle = (src: string, event: 'load' | 'error') => {
@@ -116,7 +119,7 @@ describe('from Dropbox', () => {
     expect(files.map((f) => [f.name, f.type])).toEqual([['Lease.pdf', 'application/pdf']]);
     expect(await screen.findByText('run.exe: unsupported file type.')).toBeInTheDocument();
     expect(screen.getByText('far.pdf: could not be downloaded.')).toBeInTheDocument();
-    expect(fetchMock.mock.calls).toEqual([[LINK, { credentials: 'omit', referrerPolicy: 'no-referrer' }]]);
+    expect(fetchMock.mock.calls).toEqual([[LINK, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: expect.any(AbortSignal) }]]);
     expect(choose.mock.calls[0][0]).toMatchObject({ extensions: PICKABLE_EXTENSIONS, sizeLimit: MAX_FILE_SIZE, folderselect: false });
   });
 
@@ -154,9 +157,9 @@ describe('from Dropbox', () => {
       'https://uc0.dl.dropboxusercontent.com@evil.example.test/f', 'https://www.dropbox.com/f', 'javascript:alert(1)', 'nonsense',
     ]) {
       expect(isDropboxDownload(bad), bad).toBe(false);
-      await expect(downloadFromDropbox(pick({ link: bad }))).rejects.toThrow('could not be downloaded');
+      await expect(downloadFromDropbox(pick({ link: bad }), live)).rejects.toThrow('could not be downloaded');
     }
-    await expect(downloadFromDropbox(pick({ bytes: MAX_FILE_SIZE + 1 }))).rejects.toThrow(/over the/);
+    await expect(downloadFromDropbox(pick({ bytes: MAX_FILE_SIZE + 1 }), live)).rejects.toThrow(/over the/);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -166,10 +169,10 @@ describe('from Google Drive', () => {
 
   it('exports Google’s own files, and downloads others with the token to Google only', async () => {
     fetchMock.mockImplementation(async (url: string) => (url.includes('fields=size') ? Response.json({ size: '9' }) : new Response('%PDF-1.7\n')));
-    const sheet = await downloadFromGoogle('token', { id: 'a/../b', name: 'Budget', mimeType: 'application/vnd.google-apps.spreadsheet' });
+    const sheet = await downloadFromGoogle('token', { id: 'a/../b', name: 'Budget', mimeType: 'application/vnd.google-apps.spreadsheet' }, live);
     expect([sheet.name, sheet.type]).toEqual(['Budget.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet']);
     expect(urls()[0]).toMatch(/^https:\/\/www\.googleapis\.com\/drive\/v3\/files\/a%2F\.\.%2Fb\/export\?/);
-    const pdf = await downloadFromGoogle('token', { id: 'x', name: 'Lease.pdf', mimeType: 'application/pdf' });
+    const pdf = await downloadFromGoogle('token', { id: 'x', name: 'Lease.pdf', mimeType: 'application/pdf' }, live);
     expect([pdf.name, pdf.type]).toEqual(['Lease.pdf', 'application/pdf']);
     for (const [url, init] of fetchMock.mock.calls) {
       expect(new URL(url as string).origin).toBe('https://www.googleapis.com');
@@ -179,9 +182,9 @@ describe('from Google Drive', () => {
 
   it('asks the size before the bytes, and refuses a type we do not take', async () => {
     fetchMock.mockImplementation(async () => Response.json({ size: String(MAX_FILE_SIZE + 1) }));
-    await expect(downloadFromGoogle('token', { id: 'x', name: 'Big.pdf', mimeType: 'application/pdf' })).rejects.toThrow(/over the/);
+    await expect(downloadFromGoogle('token', { id: 'x', name: 'Big.pdf', mimeType: 'application/pdf' }, live)).rejects.toThrow(/over the/);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    await expect(downloadFromGoogle('token', { id: 'x', name: 'run.exe', mimeType: 'application/x-msdownload' })).rejects.toThrow('unsupported file type');
+    await expect(downloadFromGoogle('token', { id: 'x', name: 'run.exe', mimeType: 'application/x-msdownload' }, live)).rejects.toThrow('unsupported file type');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -235,9 +238,9 @@ describe('names, types and size', () => {
   it('stops reading at the limit, whatever the size header says', async () => {
     let sent = 0;
     const endless = new ReadableStream<Uint8Array>({ pull: (c) => { sent += 1; c.enqueue(new Uint8Array(10)); } });
-    await expect(readCapped(new Response(endless, { headers: { 'content-length': '5' } }), 35)).rejects.toThrow(/over the/);
+    await expect(readCapped(new Response(endless, { headers: { 'content-length': '5' } }), live, 35)).rejects.toThrow(/over the/);
     expect(sent).toBeLessThan(10);
-    await expect(readCapped(new Response('small', { headers: { 'content-length': '99' } }), 35)).rejects.toThrow(/over the/);
-    expect((await readCapped(new Response('fits'), 4)).size).toBe(4);
+    await expect(readCapped(new Response('small', { headers: { 'content-length': '99' } }), live, 35)).rejects.toThrow(/over the/);
+    expect((await readCapped(new Response('fits'), live, 4)).size).toBe(4);
   });
 });

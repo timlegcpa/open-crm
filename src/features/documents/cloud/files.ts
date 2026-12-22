@@ -44,11 +44,22 @@ export const NOT_DOWNLOADED = 'could not be downloaded';
 export const UNSUPPORTED = 'unsupported file type';
 export const TOO_LARGE = `over the ${Math.round(MAX_FILE_SIZE / (1024 * 1024))} MB limit`;
 
+/** What stops a run. `signIn` ends all of it; `choosing` (which signIn also ends) only the picking. */
+export interface PickRun {
+  /** The account that clicked signed out, or another took its place. */
+  signIn: AbortSignal;
+  /** The page was left, or signIn: close the provider's window. */
+  choosing: AbortSignal;
+  /** The run is over, however it went: nothing of it needs stopping any more. */
+  over: AbortSignal;
+}
+
 /**
  * A download's body, refused as soon as it passes the upload limit: a declared size can be
- * missing or wrong, and a video picked by mistake must not be read into memory.
+ * missing or wrong, and a video picked by mistake must not be read into memory. An abort
+ * stops the read and throws.
  */
-export async function readCapped(response: Response, maxBytes = MAX_FILE_SIZE): Promise<Blob> {
+export async function readCapped(response: Response, signal: AbortSignal, maxBytes = MAX_FILE_SIZE): Promise<Blob> {
   if (Number(response.headers.get('content-length')) > maxBytes) {
     await response.body?.cancel();
     throw new CloudFileError(TOO_LARGE);
@@ -57,14 +68,23 @@ export async function readCapped(response: Response, maxBytes = MAX_FILE_SIZE): 
   const reader = response.body.getReader();
   const parts: BlobPart[] = [];
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return new Blob(parts);
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel();
-      throw new CloudFileError(TOO_LARGE);
+  // Cancelling ends a read that is waiting for bytes; the check after it then throws.
+  const stop = () => void reader.cancel().catch(() => undefined);
+  signal.addEventListener('abort', stop);
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) return new Blob(parts);
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new CloudFileError(TOO_LARGE);
+      }
+      parts.push(value);
     }
-    parts.push(value);
+  } finally {
+    signal.removeEventListener('abort', stop);
   }
 }

@@ -9,4 +9,6 @@ export interface UploadItem {
   reason?: string;
   /** Refused by the checks before anything was sent: trying again would refuse it again. */
   refused?: boolean;
+  /** From a cloud drive: aborted when the account that picked it is no longer the one signed in. */
+  signal?: AbortSignal;
 }

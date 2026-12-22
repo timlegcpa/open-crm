@@ -460,6 +460,8 @@ export interface UploadInput {
   /** Free text, 'general' when omitted (requests pass their own category). */
   category?: string;
   description?: string;
+  /** Stops the upload, or keeps it from starting. */
+  signal?: AbortSignal;
 }
 
 /** Upload one file. The server checks its bytes against its type, encrypts it and files the row. */
@@ -471,7 +473,7 @@ export async function uploadDocument(input: UploadInput): Promise<{ id: string; 
   form.append('held_by', input.heldBy);
   form.append('category', input.category ?? 'general');
   if (input.description) form.append('description', input.description);
-  return invokeEdge('encrypt-document', form, { parse: (d) => uploadAnswer.parse(d) });
+  return invokeEdge('encrypt-document', form, { parse: (d) => uploadAnswer.parse(d), signal: input.signal });
 }
 
 export type FetchedDocument = { kind: 'bytes'; blob: Blob } | { kind: 'redirect'; url: string };

@@ -31,7 +31,10 @@ A client can bring files into their portal Documents page, or into a request's d
 from their own Dropbox or Google Drive. Each provider is separate and optional. The client picks
 in the provider's own window; the browser downloads copies and uploads them like any other file,
 through the same type, size and content checks. Your server never sees the client's Dropbox or
-Google account, and no access to it is kept. A provider's script loads when its button is
+Google account, and no access to it is kept. If the client signs out, or the portal signs them
+out, during a pick, Google's window closes, anything still downloading stops, and the approval they
+gave Google is withdrawn (they approve it again next time). Dropbox's own window may stay open, but
+what is chosen in it is ignored. A provider's script loads when its button is
 pressed, never before, and only in the portal.
 
 **Dropbox.** Create an app in the Dropbox App Console, add your site's domain under

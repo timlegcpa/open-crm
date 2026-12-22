@@ -235,7 +235,7 @@ export default function PortalDocuments() {
   });
   const uploadM = useMutation({
     mutationFn: (item: UploadItem) =>
-      uploadDocument({ file: item.file, contactId: contactId ?? '', folderPath: item.targetPath, heldBy: 'client' }),
+      uploadDocument({ file: item.file, contactId: contactId ?? '', folderPath: item.targetPath, heldBy: 'client', signal: item.signal }),
   });
   const bulkDeleteM = useMutation({
     mutationFn: async ({ files, folders }: { files: ClientDocument[]; folders: ClientFolder[] }) => {
@@ -286,11 +286,18 @@ export default function PortalDocuments() {
 
   const runUploadBatch = useCallback(async (items: UploadItem[]) => {
     for (const item of items) {
+      // The account that picked it is gone: nothing of its is sent, or left on the list.
+      const dropped = () => {
+        if (item.signal?.aborted) setUploadQueue((prev) => prev.filter((it) => it.file !== item.file));
+        return item.signal?.aborted === true;
+      };
+      if (dropped()) continue;
       setUploadQueue((prev) => prev.map((it) => (it.file === item.file ? { ...it, status: 'uploading', reason: undefined } : it)));
       try {
         await uploadM.mutateAsync(item);
         setUploadQueue((prev) => prev.map((it) => (it.file === item.file ? { ...it, status: 'done' } : it)));
       } catch (err) {
+        if (dropped()) continue;
         const reason = getErrorMessage(err, 'Something went wrong. Try again.');
         setUploadQueue((prev) => prev.map((it) => (it.file === item.file ? { ...it, status: 'error', reason } : it)));
       }
@@ -304,9 +311,10 @@ export default function PortalDocuments() {
     uploadChainRef.current = next.catch(() => {});
   }, [runUploadBatch]);
 
-  const queueFiles = useCallback(async (fileList: File[], targetPath: string) => {
+  const queueFiles = useCallback(async (fileList: File[], targetPath: string, signal?: AbortSignal) => {
     const { accepted, rejected } = await validateUploadFiles(fileList);
-    const items: UploadItem[] = accepted.map((file) => ({ file, status: 'pending', targetPath }));
+    if (signal?.aborted) return;
+    const items: UploadItem[] = accepted.map((file) => ({ file, status: 'pending', targetPath, signal }));
     const refused: UploadItem[] = rejected.map((r) => ({ file: r.file, status: 'error', targetPath, reason: `Not uploaded: ${r.reason}.`, refused: true }));
     // A finished upload makes way for the next one; anything still going stays listed.
     setUploadQueue((prev) => [...(prev.some((it) => it.status === 'pending' || it.status === 'uploading') ? prev : []), ...items, ...refused]);
@@ -319,11 +327,11 @@ export default function PortalDocuments() {
   };
 
   /** Every way a file comes in ends here: the button, a drop, a cloud pick. */
-  const receiveFiles = (picked: File[]) => {
+  const receiveFiles = (picked: File[], signal?: AbortSignal) => {
     if (picked.length === 0) return;
     // Go to where the file lands, so the client sees it arrive.
     goToUploads();
-    void queueFiles(picked, writePath);
+    void queueFiles(picked, writePath, signal);
   };
 
   const handleUploadClick = () => {

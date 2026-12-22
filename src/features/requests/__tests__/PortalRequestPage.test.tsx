@@ -14,6 +14,9 @@ const h = vi.hoisted(() => ({
   request: null as unknown,
   viewing: false,
   uploads: [] as string[],
+  /** When set, an upload waits until its signal is aborted, then fails or (too late to stop) lands. */
+  holdUpload: false as false | 'fails' | 'lands',
+  authListeners: [] as Array<(event: string, session: unknown) => void>,
   toastError: vi.fn(),
   saves: [] as Array<{ action: string; args: unknown[] }>,
   /** When set, each answer save waits until the test lets it go (in the order made). */
@@ -21,7 +24,10 @@ const h = vi.hoisted(() => ({
   release: [] as Array<() => void>,
 }));
 
-vi.mock('@/lib/auth', () => ({ useAuth: () => ({ clientContactId: CONTACT, isViewAsClientSession: h.viewing }) }));
+vi.mock('@/lib/auth', () => ({ useAuth: () => ({ clientContactId: CONTACT, isViewAsClientSession: h.viewing, session: { user: { id: 'ada-user' } } }) }));
+vi.mock('@/lib/supabase', () => ({
+  getSupabase: () => ({ auth: { onAuthStateChange: (l: (event: string, session: unknown) => void) => { h.authListeners.push(l); return {}; } } }),
+}));
 vi.mock('@/features/portal/api', () => ({
   getMyContact: async () => null,
   portalKeys: { myContact: () => ['portal', 'my-contact'] },
@@ -33,8 +39,9 @@ vi.mock('../portalApi', () => ({
   listMyRequests: async () => [],
   subscribeToMyRequests: () => () => {},
   ensureRequestFolder: async () => {},
-  uploadToItem: async ({ file }: { file: File }) => {
+  uploadToItem: async ({ file, signal }: { file: File; signal?: AbortSignal }) => {
     h.uploads.push(file.name);
+    if (h.holdUpload) await new Promise<void>((resolve, reject) => signal!.addEventListener('abort', () => (h.holdUpload === 'fails' ? reject(new Error('cancelled')) : resolve())));
     return 'linked';
   },
   saveContactDetails: async () => 'saved',
@@ -86,6 +93,7 @@ function renderPage() {
 beforeEach(() => {
   h.saves = [];
   h.uploads = [];
+  h.holdUpload = false;
   h.toastError.mockReset();
   h.viewing = false;
   h.hold = false;
@@ -222,6 +230,31 @@ describe('the portal request page', () => {
       expect(screen.queryByRole('button', { name: 'From Dropbox' })).toBeNull();
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(['fails', 'lands'] as const)('a cloud pick stops uploading once its account has signed out, when the file under way %s', async (how) => {
+    vi.stubEnv('VITE_DROPBOX_APP_KEY', 'example');
+    let pick!: (files: unknown[]) => void;
+    vi.stubGlobal('Dropbox', { choose: (o: { success: typeof pick }) => { pick = o.success; } });
+    vi.stubGlobal('fetch', async () => new Response('%PDF-1.7\n'));
+    try {
+      h.holdUpload = how;
+      h.request = request([item('d1', { kind: 'document' })]);
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'From Dropbox' }));
+      await waitFor(() => expect(pick).toBeDefined());
+      pick(['one', 'two'].map((n) => ({ name: `${n}.pdf`, bytes: 9, link: `https://uc0.dl.dropboxusercontent.com/${n}` })));
+      await waitFor(() => expect(h.uploads).toEqual(['one.pdf']));
+      for (const l of h.authListeners) l('SIGNED_IN', { user: { id: 'ada-user' } });
+      for (const l of h.authListeners) l('SIGNED_OUT', null);
+      expect(await screen.findByRole('button', { name: 'Upload a file' })).toBeTruthy();
+      expect(h.uploads).toEqual(['one.pdf']);
+      expect(h.toastError).not.toHaveBeenCalled();
+    } finally {
+      for (const l of h.authListeners) l('SIGNED_IN', { user: { id: 'ada-user' } });
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
     }
   });
 });

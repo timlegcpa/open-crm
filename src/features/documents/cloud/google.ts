@@ -1,5 +1,5 @@
 import { googleKeys } from './config';
-import { CloudFileError, GOOGLE_PICKABLE_TYPES, googleExportType, nameWithExtension, NOT_DOWNLOADED, readCapped, TOO_LARGE, typeFromName, UNSUPPORTED } from './files';
+import { CloudFileError, GOOGLE_PICKABLE_TYPES, googleExportType, nameWithExtension, NOT_DOWNLOADED, type PickRun, readCapped, TOO_LARGE, typeFromName, UNSUPPORTED } from './files';
 import { loadScript } from './loadScript';
 import { ALLOWED_TYPES, MAX_FILE_SIZE } from '../lib/documentNames';
 
@@ -8,6 +8,11 @@ import { ALLOWED_TYPES, MAX_FILE_SIZE } from '../lib/documentNames';
  * grants `drive.file`, which reaches only the files they pick here. Every pick asks Google
  * for a new token, held only while its files download: one kept for its hour would outlive
  * a portal sign-out, and the next client in the same tab would browse the first one's Drive.
+ *
+ * Google draws the picker over the page, outside React, with that token live, so it is closed
+ * when the account signs out or the page is left. A sign-out also revokes the token. A normal
+ * end does not: Google's revoke withdraws the client's approval itself, not just the token,
+ * and they would have to approve access again at every pick.
  */
 const SIGN_IN = 'https://accounts.google.com/gsi/client';
 const PICKER = 'https://apis.google.com/js/api.js';
@@ -55,6 +60,7 @@ interface GoogleWindow {
           callback: (response: TokenResponse) => void;
           error_callback: (error: { type: string }) => void;
         }): { requestAccessToken(): void };
+        revoke(token: string, done: () => void): void;
         hasGrantedAllScopes(response: TokenResponse, scope: string): boolean;
       };
     };
@@ -89,10 +95,15 @@ export async function loadGoogle(): Promise<void> {
 
 const NOT_SIGNED_IN = 'Google did not sign you in. Try again.';
 
-/** A token, or null when the client closed Google's window. */
-function requestToken(clientId: string): Promise<string | null> {
+/**
+ * A token, or null when the client closed Google's window or the picking was ended. From the
+ * moment it arrives until the run is over, a sign-out revokes it; one that arrives after a
+ * sign-out is revoked at once.
+ */
+function requestToken(clientId: string, { signIn, choosing, over }: PickRun): Promise<string | null> {
   const { oauth2 } = win().google!.accounts!;
   return new Promise((resolve, reject) => {
+    choosing.addEventListener('abort', () => resolve(null), { once: true });
     oauth2
       .initTokenClient({
         client_id: clientId,
@@ -101,10 +112,16 @@ function requestToken(clientId: string): Promise<string | null> {
         include_granted_scopes: false,
         prompt: '',
         callback: (response) => {
+          const token = response.access_token;
+          if (token) {
+            const revoke = () => oauth2.revoke(token, () => undefined);
+            if (signIn.aborted) revoke();
+            else signIn.addEventListener('abort', revoke, { once: true, signal: over });
+          }
           if (response.error === 'access_denied') resolve(null);
-          else if (response.error || !response.access_token) reject(new CloudFileError(NOT_SIGNED_IN));
+          else if (response.error || !token) reject(new CloudFileError(NOT_SIGNED_IN));
           else if (!oauth2.hasGrantedAllScopes(response, SCOPE)) reject(new CloudFileError('Google Drive access was not allowed, so your files could not be read.'));
-          else resolve(response.access_token);
+          else resolve(token);
         },
         error_callback: (error) => {
           if (error.type === 'popup_closed') resolve(null);
@@ -116,7 +133,7 @@ function requestToken(clientId: string): Promise<string | null> {
   });
 }
 
-function showPicker(token: string, keys: { apiKey: string; appId: string }): Promise<GooglePick[]> {
+function showPicker(token: string, keys: { apiKey: string; appId: string }, choosing: AbortSignal): Promise<GooglePick[]> {
   const picker = win().google!.picker!;
   return new Promise((resolve) => {
     // A list: drive.file does not reach the thumbnails a grid would show.
@@ -135,46 +152,55 @@ function showPicker(token: string, keys: { apiKey: string; appId: string }): Pro
       .setCallback((data) => {
         const action = data[picker.Response.ACTION];
         if (action !== picker.Action.PICKED && action !== picker.Action.CANCEL) return;
+        choosing.removeEventListener('abort', close);
         dialog.dispose();
         const picked = (action === picker.Action.PICKED ? data[picker.Response.DOCUMENTS] : []) as Record<string, string>[];
         resolve(picked.map((d) => ({ id: d[picker.Document.ID], name: d[picker.Document.NAME], mimeType: d[picker.Document.MIME_TYPE] })));
       })
       .build();
+    const close = () => {
+      dialog.setVisible(false);
+      dialog.dispose();
+      resolve([]);
+    };
+    choosing.addEventListener('abort', close, { once: true });
     dialog.setVisible(true);
   });
 }
 
-/** Signs in and shows the picker. No picks when the client closed either window. */
-export async function chooseFromGoogle(): Promise<{ token: string; picks: GooglePick[] }> {
+/** Signs in and shows the picker. No picks when the client closed either window, or the picking was ended. */
+export async function chooseFromGoogle(run: PickRun): Promise<{ token: string; picks: GooglePick[] }> {
   const keys = googleKeys();
   if (!keys) throw new Error('Google Drive is not set up');
-  const token = await requestToken(keys.clientId);
-  return token ? { token, picks: await showPicker(token, keys) } : { token: '', picks: [] };
+  const token = await requestToken(keys.clientId, run);
+  if (!token || run.choosing.aborted) return { token: '', picks: [] };
+  return { token, picks: await showPicker(token, keys, run.choosing) };
 }
 
-async function drive(path: string, token: string): Promise<Response> {
+async function drive(path: string, token: string, signal: AbortSignal): Promise<Response> {
   const response = await fetch(`${DRIVE_FILES}/${path}`, {
     headers: { Authorization: `Bearer ${token}` },
     credentials: 'omit',
     referrerPolicy: 'no-referrer',
+    signal,
   });
   if (!response.ok) throw new CloudFileError(NOT_DOWNLOADED);
   return response;
 }
 
 /** One picked file, as a File of an accepted type. Google's own files are exported. */
-export async function downloadFromGoogle(token: string, pick: GooglePick): Promise<File> {
+export async function downloadFromGoogle(token: string, pick: GooglePick, signal: AbortSignal): Promise<File> {
   const id = encodeURIComponent(pick.id);
   const exported = googleExportType(pick.mimeType);
   if (exported) {
-    const response = await drive(`${id}/export?mimeType=${encodeURIComponent(exported)}`, token);
-    return new File([await readCapped(response)], nameWithExtension(pick.name, exported), { type: exported });
+    const response = await drive(`${id}/export?mimeType=${encodeURIComponent(exported)}`, token, signal);
+    return new File([await readCapped(response, signal)], nameWithExtension(pick.name, exported), { type: exported });
   }
   const type = ALLOWED_TYPES.includes(pick.mimeType) ? pick.mimeType : typeFromName(pick.name);
   if (!type) throw new CloudFileError(UNSUPPORTED);
   // The size first, so a large file is never fetched; readCapped still stops one whose size was missing or wrong.
-  const meta = (await (await drive(`${id}?fields=size&supportsAllDrives=true`, token)).json()) as { size?: string };
+  const meta = (await (await drive(`${id}?fields=size&supportsAllDrives=true`, token, signal)).json()) as { size?: string };
   if (Number(meta.size) > MAX_FILE_SIZE) throw new CloudFileError(TOO_LARGE);
-  const response = await drive(`${id}?alt=media&supportsAllDrives=true`, token);
-  return new File([await readCapped(response)], nameWithExtension(pick.name, type), { type });
+  const response = await drive(`${id}?alt=media&supportsAllDrives=true`, token, signal);
+  return new File([await readCapped(response, signal)], nameWithExtension(pick.name, type), { type });
 }

@@ -12,9 +12,13 @@ const h = vi.hoisted(() => ({
   download: vi.fn(),
   deleteDocument: vi.fn(),
   createFolder: vi.fn(),
+  authListeners: [] as Array<(event: string, session: unknown) => void>,
 }));
 
-vi.mock('@/lib/auth', () => ({ useAuth: () => ({ clientContactId: 'ada', isViewAsClientSession: false }) }));
+vi.mock('@/lib/auth', () => ({ useAuth: () => ({ clientContactId: 'ada', isViewAsClientSession: false, session: { user: { id: 'ada-user' } } }) }));
+vi.mock('@/lib/supabase', () => ({
+  getSupabase: () => ({ auth: { onAuthStateChange: (l: (event: string, session: unknown) => void) => { h.authListeners.push(l); return {}; } } }),
+}));
 vi.mock('@/hooks/usePublicBranding', () => ({ usePublicBranding: () => ({ displayName: 'Example Co' }) }));
 vi.mock('../portal/useWidth', () => ({ useWidth: () => ({ ref: () => undefined, width: h.width }) }));
 vi.mock('../viewer/DocumentViewer', () => ({
@@ -174,6 +178,34 @@ describe('from a cloud drive', () => {
       expect(h.upload.mock.calls.map(([i]) => [i.file.name, i.folderPath, i.heldBy])).toEqual([['good.pdf', '/Receipts/', 'client']]);
       expect(screen.getByText('Not uploaded: the content does not match its type.')).toBeInTheDocument();
     } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('an upload stops, and the next never starts, once another account is signed in', async () => {
+    vi.stubEnv('VITE_DROPBOX_APP_KEY', 'example');
+    let pick!: (files: unknown[]) => void;
+    vi.stubGlobal('Dropbox', { choose: (o: { success: typeof pick }) => { pick = o.success; } });
+    vi.stubGlobal('fetch', async () => new Response('%PDF-1.7\n'));
+    h.upload.mockImplementation(({ signal }: { signal: AbortSignal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('cancelled')));
+    }));
+    try {
+      await open();
+      fireEvent.click(screen.getByRole('button', { name: 'From Dropbox' }));
+      await waitFor(() => expect(pick).toBeDefined());
+      pick(['one', 'two'].map((n) => ({ name: `${n}.pdf`, bytes: 9, link: `https://uc0.dl.dropboxusercontent.com/${n}` })));
+      await waitFor(() => expect(h.upload).toHaveBeenCalledTimes(1));
+      expect(await screen.findByText('two.pdf')).toBeInTheDocument();
+      for (const l of h.authListeners) l('TOKEN_REFRESHED', { user: { id: 'ada-user' } });
+      expect(h.upload.mock.calls[0][0].signal.aborted).toBe(false);
+      for (const l of h.authListeners) l('SIGNED_IN', { user: { id: 'grace-user' } });
+      await waitFor(() => expect(screen.queryByText('two.pdf')).toBeNull());
+      expect(screen.queryByText('one.pdf')).toBeNull();
+      expect(h.upload).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const l of h.authListeners) l('SIGNED_IN', { user: { id: 'ada-user' } });
       vi.unstubAllEnvs();
       vi.unstubAllGlobals();
     }
