@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { definePickList } from '@/api/pickLists';
 import { getSupabase } from '@/lib/supabase';
 import { fetchAllPaged, PAGE_SIZE } from '@/lib/pagedFetch';
+import { ISSUE_STATUSES, type IssueStatus, type WorkItemIssue } from './lib/issues';
+import { BOARD_SETTINGS_KEY, normalizeBoardSettings, type BoardSettings } from './lib/settings';
 
 /**
  * The board's reads and writes (0008_board.sql). Four of the writes go through RPCs, and
@@ -99,6 +101,8 @@ export const boardKeys = {
   open: () => ['board', 'open'] as const,
   archived: () => ['board', 'archived'] as const,
   events: () => ['board', 'events'] as const,
+  issues: () => ['board', 'issues'] as const,
+  settings: () => ['board', 'settings'] as const,
 };
 
 // ── Reads ──────────────────────────────────────────────────────────────────
@@ -121,7 +125,7 @@ export const listArchivedWorkItems = () => listWorkItems(true);
 
 /**
  * Every move and note. The board reads all of them on each load (the last note on each
- * card, the history dialog, the Activity tab); the note cap in 0008 bounds one row.
+ * card, the card panel, the Activity tab); the note cap in 0008 bounds one row.
  */
 export function listWorkItemEvents(): Promise<HistoryEventRow[]> {
   return fetchAllPaged<HistoryEventRow>(async (afterId) => {
@@ -130,6 +134,37 @@ export function listWorkItemEvents(): Promise<HistoryEventRow[]> {
     const { data, error } = await query.order('id', { ascending: true }).limit(PAGE_SIZE);
     return { data: error ? null : z.array(historyEventSchema).parse(data ?? []), error };
   });
+}
+
+const issueSchema = z.object({
+  id: z.string(),
+  work_item_id: z.string(),
+  title: z.string(),
+  status: z.enum(ISSUE_STATUSES),
+  priority: z.enum(WORK_ITEM_PRIORITY_KEYS),
+  due_date: z.string().nullable(),
+  notes: z.string().nullable(),
+  completed_at: z.string().nullable(),
+  created_at: z.string(),
+});
+
+/** Every issue of every card on the board: the progress on each card and the card panel share this one read. */
+export function listIssues(): Promise<WorkItemIssue[]> {
+  return fetchAllPaged<WorkItemIssue>(async (afterId) => {
+    let query = getSupabase()
+      .from('work_item_issues')
+      .select('id, work_item_id, title, status, priority, due_date, notes, completed_at, created_at, card:work_items!inner(archived_at)')
+      .is('card.archived_at', null);
+    if (afterId) query = query.gt('id', afterId);
+    const { data, error } = await query.order('id', { ascending: true }).limit(PAGE_SIZE);
+    return { data: error ? null : z.array(issueSchema).parse(data ?? []), error };
+  });
+}
+
+export async function getBoardSettings(): Promise<BoardSettings> {
+  const { data, error } = await getSupabase().from('app_settings').select('value').eq('key', BOARD_SETTINGS_KEY).maybeSingle();
+  if (error) throw error;
+  return normalizeBoardSettings(data?.value ?? null);
 }
 
 // ── Writes ─────────────────────────────────────────────────────────────────
@@ -205,7 +240,7 @@ export async function archiveWorkItem(id: string): Promise<void> {
 
 /**
  * Back on the board in the lane it left. Sends only `archived_at: null`: the database
- * stamps the restore (which restarts the 14-day Done clock) and clears the old place.
+ * stamps the restore (which restarts its days in Done) and clears the old place.
  */
 export async function restoreWorkItem(id: string): Promise<void> {
   const { error } = await getSupabase().from('work_items').update({ archived_at: null }).eq('id', id);
@@ -215,5 +250,35 @@ export async function restoreWorkItem(id: string): Promise<void> {
 /** Hard delete; the card's history goes with it. Archive is the keep path. */
 export async function deleteWorkItem(id: string): Promise<void> {
   const { error } = await getSupabase().from('work_items').delete().eq('id', id);
+  if (error) throw error;
+}
+
+export interface IssuePatch {
+  title?: string;
+  status?: IssueStatus;
+  priority?: WorkItemPriority;
+  due_date?: string | null;
+  notes?: string | null;
+}
+
+export async function createIssue(input: { work_item_id: string; title: string }): Promise<void> {
+  const { error } = await getSupabase().from('work_item_issues').insert(input);
+  if (error) throw error;
+}
+
+/** Edits an issue. An issue gone meanwhile (deleted elsewhere) is an error, never a silent success. */
+export async function updateIssue(id: string, patch: IssuePatch): Promise<void> {
+  const { data, error } = await getSupabase().from('work_item_issues').update(patch).eq('id', id).select('id');
+  if (error) throw error;
+  if (!data?.length) throw new Error('This issue is no longer on the card.');
+}
+
+export async function deleteIssue(id: string): Promise<void> {
+  const { error } = await getSupabase().from('work_item_issues').delete().eq('id', id);
+  if (error) throw error;
+}
+
+export async function saveBoardSettings(value: BoardSettings): Promise<void> {
+  const { error } = await getSupabase().from('app_settings').upsert({ key: BOARD_SETTINGS_KEY, value }, { onConflict: 'key' });
   if (error) throw error;
 }

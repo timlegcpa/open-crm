@@ -15,6 +15,7 @@ export const emailKeys = {
   campaign: (id: string) => ['group-email', 'campaign', id] as const,
   recipients: (campaignId: string) => ['group-email', 'recipients', campaignId] as const,
   forContact: (contactId: string) => ['group-email', 'contact', contactId] as const,
+  toContact: (contactId: string) => ['client-email', contactId] as const,
 };
 
 /** Every state a recipient row can be in (the CHECK in 0010_email.sql). */
@@ -110,6 +111,33 @@ export async function listRecipientsForContact(contactId: string): Promise<Conta
     { column: 'contact_id', value: contactId },
   );
   return rows.sort(newestFirst);
+}
+
+const clientEmailSchema = z.object({
+  id: z.string(),
+  recipient: z.string(),
+  subject: z.string(),
+  body: z.string(),
+  document_name: z.string().nullable(),
+  status: z.enum(['attempting', 'sent', 'failed', 'unknown']),
+  attempted_at: z.string().nullable(),
+  created_at: z.string(),
+  // One link per email; PostgREST gives the single row, or null.
+  link: z.object({ used_at: z.string().nullable(), expires_at: z.string() }).nullable(),
+});
+export type ClientEmail = z.infer<typeof clientEmailSchema>;
+
+/** The emails an AI assistant sent this contact, newest first. A preview that never went is left out. */
+export async function listClientEmails(contactId: string): Promise<ClientEmail[]> {
+  const { data, error } = await getSupabase()
+    .from('client_emails')
+    .select('id, recipient, subject, body, document_name, status, attempted_at, created_at, link:document_download_links(used_at, expires_at)')
+    .eq('contact_id', contactId)
+    .in('status', ['attempting', 'sent', 'failed', 'unknown'])
+    .order('created_at', { ascending: false })
+    .limit(50);
+  if (error) throw error;
+  return z.array(clientEmailSchema).parse(data ?? []);
 }
 
 // ---------------------------------------------------------------------------

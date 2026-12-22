@@ -6,6 +6,7 @@
  * error, exactly as PostgREST would return it.
  */
 import type { PGlite } from '@electric-sql/pglite';
+import { createDocumentDoor, type DocumentDoor, type DoorClient } from '../../../supabase/functions/_shared/document-door';
 
 const IDENT = /^[a-z_][a-z0-9_]*$/;
 
@@ -91,4 +92,20 @@ export function serviceClient(db: PGlite): PgliteServiceClient {
       };
     },
   };
+}
+
+/** The real document door over the real lock question, with Storage as a map of paths. */
+export function doorOver(client: Pick<DoorClient, 'rpc'>, objects: ReadonlyMap<string, Uint8Array>): DocumentDoor {
+  return createDocumentDoor({
+    rpc: (fn, args) => client.rpc(fn, args),
+    storage: {
+      from: () => ({
+        download: async (path) => {
+          const bytes = objects.get(path);
+          return bytes ? { data: new Blob([bytes as Uint8Array<ArrayBuffer>]), error: null } : { data: null, error: new Error('no such object') };
+        },
+        createSignedUrl: async (path) => ({ data: { signedUrl: `https://storage.example.test/${path}` }, error: null }),
+      }),
+    },
+  } satisfies DoorClient);
 }

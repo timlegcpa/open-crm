@@ -39,6 +39,9 @@ const IDENTITY: IdentityEntry[] = [
   { id: 'phone', words: 3, sha256: 'ef17b52a5550c984985fc96cdf0ae70e5fb9b7126cc8c216ed07c8b741e01094' },
   { id: 'phone', words: 1, sha256: '4c6aef662df65b9b1c68b76f64b02012e88eb29412dd57328fba13ef0b0a1ecb' },
   { id: 'phone', words: 1, sha256: 'c4c6eccb00e1acd5dffe28aab150e986717097333649a718db63d07becf203b4' },
+  { id: 'fax', words: 3, sha256: 'f6cbf9aa62616c395b83ce5842d3dae1c834f5c90788211dea020c3ab712dbfa' },
+  { id: 'fax', words: 1, sha256: '03164682f6e9681a128e6b171f2edfe651527b4499a8d650155232ecf9bdb109' },
+  { id: 'fax', words: 1, sha256: 'dfd4fb84f55c0f74fb09e69684cfd588f47383e873cbfa6e068a73216e44dd2a' },
   { id: 'license-individual', words: 1, sha256: 'c8c8710f9933d89b71ce759c36b4c17d501459d8716d4be838bc4e7064b7ef0e' },
   { id: 'license-firm', words: 1, sha256: '220cab6e041eaa5401deb6ef0dace0cef52d026fa2cddb2eb6224b2aaff3bbd4' },
   { id: 'supabase-project-ref', words: 1, sha256: 'e691a5525254a34cfd2df0b90af75d17b9aee59fdd1e95c5c05960fe82711f45' },
@@ -72,13 +75,20 @@ export const DOMAIN_TERMS = [
  * - LICENSE names the copyright holder, who is the author.
  * - README.md credits the author and links the author's site, in its Author section only
  *   (checked by its own test below).
+ * - The docs site credits the author the same way: its config, its footer and the home
+ *   page's Author section.
  */
 const ALLOW: Record<string, string[]> = {
   LICENSE: ['owner-surname'],
   'README.md': ['owner-surname', 'firm-domain'],
+  'docs/_config.yml': ['owner-surname'],
+  'docs/_layouts/default.html': ['owner-surname', 'firm-domain', 'cpa'],
+  'docs/index.md': ['owner-surname', 'firm-domain', 'cpa'],
 };
 
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'coverage', '.temp', '.branches']);
+// One developer's own agent settings, never committed (.gitignore holds the same names).
+const LOCAL_ONLY = new Set(['.agents', '.codex', '.grok', '.pi']);
 const SELF = path.normalize('src/__tests__/zeroFirmStrings.test.ts');
 const ROOT = path.resolve(__dirname, '..', '..');
 
@@ -116,7 +126,7 @@ function isBinary(buf: Buffer): boolean {
 
 function walk(dir: string, out: string[]): void {
   for (const name of readdirSync(dir)) {
-    if (SKIP_DIRS.has(name)) continue;
+    if (SKIP_DIRS.has(name) || (dir === ROOT && LOCAL_ONLY.has(name))) continue;
     const full = path.join(dir, name);
     if (statSync(full).isDirectory()) walk(full, out);
     else out.push(full);
@@ -155,9 +165,9 @@ describe('zero firm strings', () => {
     // machine it has taken close to 40 s (about 7 s alone). The limit bounds a hang, not the scan.
   }, 120_000);
 
-  it('the README names the author only inside its Author section', () => {
-    const readme = readFileSync(path.join(ROOT, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
-    const author = readme.match(/^## Author\n[\s\S]*?(?=^## )/m)?.[0] ?? '';
+  it.each(['README.md', 'docs/index.md'])('%s names the author only inside its Author section', (file) => {
+    const readme = readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
+    const author = readme.match(/^## Author\n[\s\S]*?(?=^## |(?![\s\S]))/m)?.[0] ?? '';
     expect(author).not.toBe('');
     expect(findFirmStrings(readme.replace(author, ''))).toEqual([]);
   });

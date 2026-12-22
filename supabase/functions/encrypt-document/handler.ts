@@ -20,6 +20,7 @@ import { createHandler, HttpError, REFUSALS } from '../_shared/handler.ts';
 import { isUuid } from '../_shared/http.ts';
 import type { LogSink } from '../_shared/log.ts';
 import { MAX_UPLOAD_BYTES, verifyMagicBytes } from '../_shared/magic-bytes.ts';
+import { officeFileRefused } from '../_shared/office-file.ts';
 import type { RateLimitOutcome } from '../_shared/rate-limit.ts';
 
 /** The file plus multipart framing and the small fields; the default body cap would refuse every upload. */
@@ -158,6 +159,9 @@ export function createEncryptDocumentHandler(deps: EncryptDocumentDeps): (req: R
       const mimeType = file.type;
       if (!verifyMagicBytes(mimeType, bytes)) {
         throw new HttpError(415, 'This type of file cannot be uploaded, or it does not match its type.', 'unsupported_file');
+      }
+      if (await officeFileRefused(mimeType, bytes)) {
+        throw new HttpError(415, 'This Office file holds macros, is locked with a password, or cannot be read. Save a plain copy, or a PDF, and upload that.', 'office_file_refused');
       }
 
       const name = file instanceof File ? file.name : '';

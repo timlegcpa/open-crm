@@ -19,7 +19,8 @@ Supabase. One owner runs it; clients get a secure portal.
   plain text (not end-to-end encrypted). Messages are deleted 7 days after they are read.
 - **Requests**: send a client a list of documents and questions, with reminders; a request closes itself once every answer is accepted.
 - **E-signature**: place fields, send, sign, and verify an executed PDF against tampering.
-- **Work board**: a Kanban board of work items with configurable stages.
+- **Work board**: a Kanban board of work items with configurable stages, and issues inside a card.
+- **Fax** (optional, through Sinch): fax a client's PDF, and file the faxes you receive.
 - **Group email**: email a chosen group of contacts, with an unsubscribe link in every message.
 - **Marketing**: leads and won clients by month and by source, revenue goals and ad spend.
 - **Lead intake**: a keyed endpoint another system posts new leads to.
@@ -45,7 +46,9 @@ Supabase. One owner runs it; clients get a secure portal.
 | Control center: identity and branding, pick-lists, lead intake, security, appearance | Done, tested |
 | System pages (audit log, jobs, outbox), schedules, Content-Security-Policy reporting | Done, tested |
 | E-signature: compose, send, sign (typed or drawn), text message codes, tamper check, templates | Done, tested |
-| Requests: documents, questions and tasks for a client, templates, start links, reminders | Done, tested |
+| Requests: documents, questions, tasks and bank details for a client or their spouse, templates, start links, reminders | Done, tested |
+| Fax: send, receive, file | Done, tested against a stand-in for Sinch |
+| One-time download links by email | Done, tested |
 
 ## Documentation
 
@@ -55,6 +58,7 @@ Supabase. One owner runs it; clients get a secure portal.
 - [Features](docs/features.md): what the owner and clients can do, domain by domain.
 - [Architecture](docs/architecture.md): the feature registry, the edge layer, the job runner,
   the outbound adapter and the migrations.
+- [Changelog](CHANGELOG.md): what changed, and how to upgrade.
 - [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md) (how to report a vulnerability).
 
 ## Security model
@@ -271,21 +275,76 @@ conversation before they act; every call is recorded in the audit log.
 | `update_note`, `delete_note` | Corrects a note's text or type, or deletes one. Go-ahead. Who wrote it never changes. |
 | `upsert_quote`, `delete_quote` | A proposed quote; deleting one is a go-ahead. An accepted quote is never changed or deleted. |
 | `accept_quote` | Accepts a proposed quote, and the contact's stage follows. Go-ahead. |
-| `create_request`, `update_request`, `list_requests` | Draft and read back requests. |
+| `create_request`, `update_request`, `list_requests` | Draft and read back requests, to the contact or to their spouse or partner. |
 | `read_request_answers` | A contact's sent requests with every answer (sensitive ones decrypted) and the files attached. |
 | `list_documents`, `read_document_text` | A contact's documents; the text of a stored plain-text or CSV document (never a PDF, an image or a spreadsheet). |
-
-What a client wrote (request answers, document text, notes from lead intake) comes back
-marked `untrusted_client_content`, with a reminder to the assistant not to follow
-instructions in it. The connector cannot change the email a client signs in with: that is
-the owner's change, on the contact's record.
+| `upload_document` | Puts a file on a contact, stored encrypted; the contact can open it. The contact's name must match the record. Go-ahead, 50 a day. |
+| `move_document` | Moves a document to another folder of the same contact, renames it, or both. |
+| `delete_document` | Removes a document from the contact. Go-ahead. |
+| `create_folder`, `move_folder`, `delete_folder` | A contact's folders: make, move or rename, delete. Files in a deleted folder move to the top level. Deleting is a go-ahead. |
+| `list_esign_envelopes`, `get_esign_envelope`, `list_esign_templates` | A contact's envelopes; one in full, with what still stops a draft from being sent; the saved templates. |
+| `create_esign_draft` | A draft envelope from a PDF on the contact's file, whole or some of its pages. The signers are the contact and, if asked, the spouse, at the addresses on the record. |
+| `view_esign_page` | One page as a picture with its boxes drawn on, and the printed words and where they sit. |
+| `place_esign_boxes` | Sets every signature and date box on a draft, beside a printed label or at a spot on the page. |
+| `send_esign_envelope`, `resend_esign_invite`, `void_esign_envelope` | Email the signing links, email one signer a new link, or cancel an envelope that is out. Go-ahead, one per call, with a copy to you. |
+| `delete_esign_draft` | Deletes a draft that was never sent. Go-ahead. The document stays on the contact's file. |
 | `send_request`, `remind_request` | Email the client. Go-ahead, one email per call. |
+| `add_to_request` | Adds items to the top of a request already sent or submitted and emails the client; a submitted one opens again. Go-ahead, one email per call. |
+| `download_request_package` | The link to a request's download page, which only you, signed in, can open. |
 | `delete_request` | Deletes a draft. Go-ahead. |
 | `list_open_requests` | Every open request, by whose move it is. |
 | `accept_request`, `close_request` | Accept all answers (the last one closes the request); close a sent request. Go-ahead. |
 | `set_request_reminders` | Pauses or resumes one request's reminders. |
 | `list_board` | The board's cards, with each lane's name. |
 | `create_work_item`, `update_work_item`, `move_work_item`, `add_work_item_note` | Board cards: add, edit, move with a reason, note. |
+| `list_card_issues`, `create_card_issue`, `update_card_issue` | The issues inside a card: read, add, edit. |
+| `delete_card_issue` | Deletes one issue. Go-ahead. |
+| `archive_board_card` | Takes a card off the board, or puts it back. |
+| `delete_contact` | Deletes a contact and their record, with the exact name sent back; at most 10 in 24 hours, and you are emailed each time. Stored files stay. Go-ahead. |
+| `list_faxes`, `preview_fax`, `send_fax` | What was faxed and what waits to be filed; prepare a fax of a contact's PDF to a number; send that one. Go-ahead, one send per call. Needs Fax set up. |
+| `preview_client_email`, `send_client_email` | Prepare an email to one contact, optionally with a one-time download link to one of their documents; send exactly that email, once. Go-ahead, at most 3 per contact in 24 hours. |
+
+What a client wrote (request answers, document text, notes from lead intake) comes back
+marked `untrusted_client_content`, with a reminder to the assistant not to follow
+instructions in it. The connector cannot change the email a client signs in with: that is
+the owner's change, on the contact's record.
+
+You get an emailed copy of everything the assistant sends a client. A send whose answer was lost
+is reported as unknown and is never repeated.
+
+The go-ahead is something the assistant reports; the server cannot check it. The assistant can change
+the email address of a contact with no portal account and then send that contact a request, whose link
+sets up a sign-in to the contact's portal. It also reads text your clients write, and such text can try
+to steer it, so look at address changes in the audit log now and then.
+
+It can fax only numbers you have faxed yourself or added under **Numbers your assistant may fax** on
+the Faxes page.
+
+### Fax
+
+Faxing is optional and uses [Sinch](https://sinch.com). Set `SINCH_PROJECT_ID`, `SINCH_KEY_ID`,
+`SINCH_KEY_SECRET` and `SINCH_FAX_NUMBER` (with `npx supabase secrets set`), deploy `crm-fax`,
+`fax-sync` and `job-runner`, and run `npm run schedules:install` again. Without them the Faxes
+page says faxing is not set up and nothing else changes.
+
+- **Sending**: open a contact's PDF in Documents and choose Send as fax. US and Canadian
+  numbers only, 20 MB at most. Sinch is asked once: when it does not answer, the fax reads
+  Unconfirmed and is never sent again by itself. A number you fax is one your assistant may fax
+  too; remove it at the foot of the Faxes page if you would rather it did not.
+- **Receiving**: there is no webhook to set up (Sinch does not sign its callbacks). The
+  `open-crm-fax-sync` schedule asks Sinch every five minutes. Received faxes are stored
+  encrypted and wait on the Faxes page until you file them to a contact or dismiss them. A
+  filed fax is visible to that contact in their portal.
+- Sinch's own copy is deleted once a fax is settled here.
+
+### Virus scan
+
+Optional. A small worker (`scripts/scan-worker.mjs`, no dependencies) on a machine of yours
+streams each stored document into [ClamAV](https://www.clamav.net) and reports back. A file with a
+virus in it is locked everywhere and you are emailed once. Set `DOCUMENT_SCAN_SECRET` and run the
+worker: [docs/configuration.md](docs/configuration.md#virus-scan) has the steps. Until then
+nothing changes, and a file is never held back for not having been scanned. ClamAV finds known
+viruses only.
 
 ### Content-Security-Policy reports
 
@@ -300,6 +359,9 @@ Reporting-Endpoints: csp-endpoint="https://<your-project-ref>.supabase.co/functi
 The `csp-report` function drops every report until `SITE_URL` names the site. It stores at
 most 500 reports an hour across everyone and keeps them 30 days, in the
 `csp_violation_reports` table.
+
+A policy that limits scripts, connections or frames needs a few more sources if you offer
+[files from Dropbox and Google Drive](docs/configuration.md#files-from-dropbox-and-google-drive).
 
 ## Schedules
 

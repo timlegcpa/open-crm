@@ -2,11 +2,10 @@
 // browser checks too, but a direct call skips the browser, so every function that
 // stores an uploaded file calls verifyMagicBytes before writing it.
 //
-// The allowlist is the source system's. Accepted risk, carried over: legacy Office
-// files (.doc, .xls, OLE2) are allowed because real clients still send them, and OLE2
-// can carry VBA macros; the mitigation is the reader's Office Protected View on
-// download. Macro-enabled OOXML (.docm, .xlsm) has its own MIME types, which are not
-// on the list, so a file declared as one is refused; the bytes alone cannot tell it from
+// Legacy Office files (.doc, .xls, OLE2) are allowed because real clients still send
+// them. The first bytes cannot say whether an Office file carries macros, so the upload
+// function also calls officeFileRefused (office-file.ts) on every one. Macro-enabled OOXML (.docm, .xlsm) has its own MIME types, which are not
+// on the list, so a file declared as one is refused; the first bytes cannot tell it from
 // .docx or .xlsx (all are ZIP), so a download names the file by its stored MIME type,
 // never by the uploader's file name. A Storage bucket that holds uploads lists the same
 // MIME types in allowed_mime_types; change all three places together (this file, the

@@ -13,7 +13,7 @@
 --     request that is refused while cron reports success.
 --   - Every net.http_post states its timeout (pg_net's default is a few seconds).
 --   - Background work is a public.jobs row the tick runs (kinds:
---     supabase/functions/job-runner/kinds.ts). Each daily enqueue adds a row only when
+--     supabase/functions/job-runner/kinds.ts). Each enqueue adds a row only when
 --     none of that kind is waiting or running, so after an outage the queue holds one
 --     digest, not one per missed day sent all at once.
 --   - A direct SQL line calls a function that exists in the migrations (as the role that
@@ -76,6 +76,15 @@ INSERT INTO public.jobs (provider, action)
 SELECT 'needs', 'reminder_dispatch'
 WHERE NOT EXISTS (SELECT 1 FROM public.jobs
                   WHERE provider = 'needs' AND action = 'reminder_dispatch' AND status IN ('pending', 'running'));
+$job$);
+
+-- Ask the fax provider what was delivered and what arrived. Its callbacks are not signed, so
+-- this polls. Without a fax provider set up, each run answers at once and does nothing.
+SELECT cron.schedule('open-crm-fax-sync', '*/5 * * * *', $job$
+INSERT INTO public.jobs (provider, action)
+SELECT 'fax', 'sync'
+WHERE NOT EXISTS (SELECT 1 FROM public.jobs
+                  WHERE provider = 'fax' AND action = 'sync' AND status IN ('pending', 'running'));
 $job$);
 
 -- Close any View-as-client session left open more than eight hours, and revoke its sign-in.

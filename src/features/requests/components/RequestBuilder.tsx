@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, Eye, FileText, Plus, Trash2 } from 'lucide-react';
+import { Eye, FileText, Plus, Trash2 } from 'lucide-react';
+import { getContact } from '@/api/contacts';
+import { queryKeys } from '@/api/queryKeys';
 import { Panel } from '@/components/layout/page';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -45,9 +47,10 @@ import {
   sendProblem,
   toDraftItems,
   type DraftItem,
-  type ItemKind,
+  type Recipient,
   type RequestWithItems,
 } from '../lib/requests';
+import { ItemEditor } from './ItemEditor';
 import { RequestPreview } from './RequestPreview';
 
 /**
@@ -72,6 +75,9 @@ export function RequestBuilder({ contactId, contactName, draft }: { contactId: s
   const [title, setTitle] = useState(draft?.title ?? '');
   const [intro, setIntro] = useState(draft?.intro_message ?? '');
   const [confirmDetails, setConfirmDetails] = useState(draft?.include_contact_confirm ?? false);
+  const [recipient, setRecipient] = useState<Recipient>(draft?.recipient ?? 'contact');
+  const contact = useQuery({ queryKey: queryKeys.contacts.detail(contactId), queryFn: () => getContact(contactId) });
+  const spouseEmail = contact.data?.spouse_email ?? null;
   const [items, setItems] = useState<DraftItem[]>(() =>
     draft
       ? draft.items.map((i) => ({
@@ -96,7 +102,7 @@ export function RequestBuilder({ contactId, contactName, draft }: { contactId: s
   });
   const templates = useQuery({ queryKey: requestKeys.templates(), queryFn: listTemplates });
 
-  const input = (): DraftInput => ({ title, intro, includeContactConfirm: confirmDetails, items });
+  const input = (): DraftInput => ({ title, intro, includeContactConfirm: confirmDetails, recipient, items });
   const refresh = () => queryClient.invalidateQueries({ queryKey: requestKeys.all });
 
   const save = useMutation({
@@ -214,6 +220,30 @@ export function RequestBuilder({ contactId, contactName, draft }: { contactId: s
         ) : (
           <>
             <p className="text-[13px] text-muted-foreground">For {contactName}</p>
+            {(spouseEmail || recipient === 'spouse') && (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="request-recipient">Email it to</Label>
+                <Select value={recipient} onValueChange={(v: Recipient) => setRecipient(v)}>
+                  <SelectTrigger id="request-recipient" className="max-w-md">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="contact">
+                      {contactName} ({contact.data?.email ?? 'no email address'})
+                    </SelectItem>
+                    <SelectItem value="spouse" disabled={!spouseEmail}>
+                      {contact.data?.spouse_name?.trim() || 'Spouse or partner'} ({spouseEmail ?? 'no email address'})
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                {recipient === 'spouse' && (
+                  <p className="text-[12px] text-muted-foreground">
+                    Only they are emailed. If they have no portal account, the email lets them set one up, and it shows everything in this
+                    contact&apos;s portal.
+                  </p>
+                )}
+              </div>
+            )}
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="request-title">Title</Label>
               <Input id="request-title" value={title} maxLength={LIMITS.title} onChange={(e) => setTitle(e.target.value)} placeholder="Onboarding documents" />
@@ -288,115 +318,6 @@ export function RequestBuilder({ contactId, contactName, draft }: { contactId: s
       </div>
 
       <SaveTemplateDialog open={templateOpen} onOpenChange={setTemplateOpen} input={input()} defaultName={title} />
-    </div>
-  );
-}
-
-function ItemEditor({
-  index,
-  item,
-  count,
-  categories,
-  tags,
-  onChange,
-  onMove,
-  onRemove,
-}: {
-  index: number;
-  item: DraftItem;
-  count: number;
-  categories: { key: string; label: string; is_active: boolean }[];
-  tags: { key: string; label: string; is_active: boolean }[];
-  onChange: (change: Partial<DraftItem>) => void;
-  onMove: (by: -1 | 1) => void;
-  onRemove: () => void;
-}) {
-  const n = index + 1;
-  const id = `request-item-${index}`;
-  const options = (rows: { key: string; label: string; is_active: boolean }[], current: string) =>
-    rows.filter((r) => r.is_active || r.key === current);
-  return (
-    <div className="flex flex-col gap-3 px-4 py-3" role="group" aria-label={`Item ${n}`}>
-      <div className="flex flex-wrap items-center gap-2">
-        <Select
-          value={item.kind}
-          onValueChange={(kind: ItemKind) =>
-            onChange({ kind, sensitive: kind === 'question' ? item.sensitive : false, required: kind === 'info' ? false : item.required })
-          }
-        >
-          <SelectTrigger className="h-8 w-44 text-xs" aria-label={`Item ${n} kind`}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {ITEM_KINDS.map((kind) => (
-              <SelectItem key={kind} value={kind}>
-                {KIND_LABELS[kind]}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={item.category} onValueChange={(category) => onChange({ category })}>
-          <SelectTrigger className="h-8 w-36 text-xs" aria-label={`Item ${n} category`}>
-            <SelectValue placeholder="Category" />
-          </SelectTrigger>
-          <SelectContent>
-            {options(categories, item.category).map((r) => (
-              <SelectItem key={r.key} value={r.key}>
-                {r.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={item.tag} onValueChange={(tag) => onChange({ tag })}>
-          <SelectTrigger className="h-8 w-32 text-xs" aria-label={`Item ${n} tag`}>
-            <SelectValue placeholder="Tag" />
-          </SelectTrigger>
-          <SelectContent>
-            {options(tags, item.tag).map((r) => (
-              <SelectItem key={r.key} value={r.key}>
-                {r.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <div className="ml-auto flex items-center gap-1">
-          <Button size="icon-sm" variant="ghost" aria-label={`Move item ${n} up`} disabled={index === 0} onClick={() => onMove(-1)}>
-            <ArrowUp />
-          </Button>
-          <Button size="icon-sm" variant="ghost" aria-label={`Move item ${n} down`} disabled={index === count - 1} onClick={() => onMove(1)}>
-            <ArrowDown />
-          </Button>
-          <Button size="icon-sm" variant="ghost" aria-label={`Remove item ${n}`} onClick={onRemove}>
-            <Trash2 />
-          </Button>
-        </div>
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${id}-label`}>{item.kind === 'info' ? 'Note' : 'What you need'}</Label>
-        <Input id={`${id}-label`} value={item.label} maxLength={LIMITS.label} onChange={(e) => onChange({ label: e.target.value })} />
-      </div>
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${id}-details`}>Details (optional)</Label>
-        <Textarea id={`${id}-details`} rows={2} value={item.description} maxLength={LIMITS.description} onChange={(e) => onChange({ description: e.target.value })} />
-      </div>
-      <div className="flex flex-wrap gap-4">
-        {item.kind !== 'info' && (
-          <div className="flex items-center gap-2">
-            <Switch id={`${id}-required`} checked={item.required} onCheckedChange={(required) => onChange({ required })} />
-            <Label htmlFor={`${id}-required`} className="font-normal">
-              Required
-            </Label>
-          </div>
-        )}
-        {item.kind === 'question' && (
-          <div className="flex items-center gap-2">
-            <Switch id={`${id}-sensitive`} checked={item.sensitive} onCheckedChange={(sensitive) => onChange({ sensitive })} />
-            <Label htmlFor={`${id}-sensitive`} className="font-normal">
-              Sensitive: store the answer encrypted
-            </Label>
-          </div>
-        )}
-      </div>
     </div>
   );
 }

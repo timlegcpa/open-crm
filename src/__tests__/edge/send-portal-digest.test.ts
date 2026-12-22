@@ -42,6 +42,7 @@ function deps(over: Partial<DigestDeps> = {}) {
       sent.push(message);
       return 'sent';
     },
+    scanEmails: async () => {},
     now: () => NOW,
     logSink: () => {},
     ...over,
@@ -61,6 +62,17 @@ describeEdgeContract({
 });
 
 describe('send-portal-digest', () => {
+  it('runs the virus scan emails on a quiet day too, and their failure never stops the digest', async () => {
+    let ran = 0;
+    const quiet = deps({ listActivitySince: async () => [], scanEmails: async () => { ran += 1; } });
+    expect(await (await run(quiet.d)).json()).toMatchObject({ sent: false });
+    expect(ran).toBe(1);
+    const failing = deps({ scanEmails: throwInternal });
+    expect((await run(failing.d)).status).toBe(200);
+    expect(failing.sent).toHaveLength(1);
+  });
+
+
   it("summarizes the last 24 hours per contact, in UTC, to the owner's address", async () => {
     const { d, sent } = deps();
     const res = await run(d);

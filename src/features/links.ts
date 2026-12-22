@@ -39,6 +39,8 @@ export const links = {
   requests: () => '/requests',
   newRequest: (contactId: string) => withQuery('/requests/new', { contact: contactId }),
   request: (id: string) => `/requests/${enc(id)}`,
+  /** One request as a zip; download_request_package (mcp-crm) hands this same address out. */
+  requestDownload: (id: string) => `/requests/${enc(id)}/download`,
 
   // documents
   /** The document explorer, opened on one contact's files when given. */
@@ -56,6 +58,9 @@ export const links = {
   newEnvelope: (opts: { contactId?: string; documentId?: string } = {}) =>
     withQuery('/esign/new', { contact: opts.contactId, document: opts.documentId }),
   envelope: (id: string) => `/esign/${enc(id)}`,
+
+  // fax
+  faxes: () => '/faxes',
 
   // email
   email: () => '/email',
@@ -98,6 +103,8 @@ export const PUBLIC_PATHS = {
   esignVerify: '/esign/verify',
   /** email: one-click unsubscribe */
   unsubscribe: '/unsubscribe',
+  /** documents: a one-time document link sent by email, /download#t=<token> (in the fragment, as for sign) */
+  download: '/download',
   /** requests: a start link for a contact without a portal account, /start/<token> */
   start: '/start',
   /** portal: accept a portal invitation, /invite/<token> */

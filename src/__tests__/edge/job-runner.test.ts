@@ -133,8 +133,8 @@ describeEdgeContract({
 });
 
 describe('job-runner: the kinds', () => {
-  it('routes exactly the four scheduled kinds, each to its fixed place', () => {
-    expect([...JOB_KINDS].sort()).toEqual(['esign:expire_envelopes', 'needs:reminder_dispatch', 'ops:maintenance', 'portal:daily_digest']);
+  it('routes exactly the five scheduled kinds, each to its fixed place', () => {
+    expect([...JOB_KINDS].sort()).toEqual(['esign:expire_envelopes', 'fax:sync', 'needs:reminder_dispatch', 'ops:maintenance', 'portal:daily_digest']);
     expect(JOB_ROUTES['portal:daily_digest']).toEqual({ kind: 'function', name: 'send-portal-digest', payload: {} });
     expect(JOB_ROUTES['needs:reminder_dispatch']).toEqual({ kind: 'function', name: 'needs-reminder-dispatcher', payload: {} });
     expect(JOB_ROUTES['esign:expire_envelopes']).toEqual({ kind: 'function', name: 'esign-expire-envelopes', payload: {} });

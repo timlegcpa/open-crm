@@ -263,12 +263,13 @@ export interface FeatureManifest {
   settingsSections?: SettingsSection[];
 }
 
-/** What an owner route may carry in `handle`. The shell reads it for the route that matched. */
+/** What an owner or portal route may carry in `handle`. The frame reads it for the route that matched. */
 export interface OwnerRouteHandle {
   /**
    * The page fills the window below the top bar and the page itself does not scroll; the
    * page lays out its own scrolling areas (a board whose lanes scroll). Default: the page
-   * scrolls with the document.
+   * scrolls with the document. In the portal the page also takes the window's full width,
+   * and only from `md` up: a phone scrolls the document.
    */
   bounded?: boolean;
 }

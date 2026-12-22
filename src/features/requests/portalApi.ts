@@ -36,11 +36,19 @@ export async function getMyRequest(id: string): Promise<RequestWithItems | null>
 }
 
 const statusAnswer = z.object({ status: z.string() });
-const save = (body: Record<string, unknown>) => invokeEdge('needs-save', body, { parse: (d) => statusAnswer.parse(d).status });
+const save = (body: Record<string, unknown>, signal?: AbortSignal) => invokeEdge('needs-save', body, { parse: (d) => statusAnswer.parse(d).status, signal });
 
 export const saveAnswer = (itemId: string, answer: string) => save({ action: 'save_answer', item_id: itemId, answer });
+/** Bank details as typed; needs-save checks them and stores them encrypted. */
+export interface BankAnswer {
+  routing: string;
+  account: string;
+  account_type: string;
+}
+export const saveBankDetails = (itemId: string, answer: BankAnswer) => save({ action: 'save_answer', item_id: itemId, answer });
 export const markItem = (itemId: string, done: boolean) => save({ action: 'mark_item', item_id: itemId, done });
-export const linkDocument = (itemId: string, documentId: string) => save({ action: 'link_document', item_id: itemId, document_id: documentId });
+export const linkDocument = (itemId: string, documentId: string, signal?: AbortSignal) =>
+  save({ action: 'link_document', item_id: itemId, document_id: documentId }, signal);
 export const submitRequest = (listId: string) => save({ action: 'submit', list_id: listId });
 
 /** The details a request may ask the client to confirm. Never an email address (needs-save refuses one). */
@@ -52,7 +60,7 @@ export const saveContactDetails = (listId: string, fields: Partial<Record<Confir
 /**
  * Upload one file to a document item: file it into the list's own folder (made once per
  * list per page), then link it. A file that uploaded but failed to link stays in the
- * folder, where the client and the owner can still see it.
+ * folder, where the client and the owner can still see it. `signal` stops it at any step.
  */
 export async function uploadToItem(input: {
   file: File;
@@ -61,16 +69,20 @@ export async function uploadToItem(input: {
   itemId: string;
   category: string;
   ensureListFolder: () => Promise<void>;
+  signal?: AbortSignal;
 }): Promise<string> {
+  input.signal?.throwIfAborted();
   await input.ensureListFolder();
+  input.signal?.throwIfAborted();
   const uploaded = await uploadDocument({
     file: input.file,
     contactId: input.contactId,
     folderPath: requestFolderPath(input.list),
     heldBy: 'client',
     category: input.category,
+    signal: input.signal,
   });
-  return linkDocument(input.itemId, uploaded.id);
+  return linkDocument(input.itemId, uploaded.id, input.signal);
 }
 
 /** Make sure the list's folder exists under the client's section. */

@@ -73,6 +73,7 @@ export const MANAGE_SIGNERS_ERRORS = [
   'not_found',
   'not_draft',
   'name_on_contact',
+  'contact_changed',
 ] as const;
 
 export interface ManageSignersDeps {
@@ -108,65 +109,114 @@ export function exactIlike(email: string): string {
   return email.replace(/[\\%_]/g, '\\$&');
 }
 
-export function createManageSignersHandler(deps: ManageSignersDeps): (req: Request) => Promise<Response> {
-  async function encryptPhone(phone: string): Promise<Row> {
-    if (!deps.piiKey) throw new Error('PII_ENCRYPTION_KEY is not set');
-    const enc = await encryptPiiSplit(phone, deps.piiKey);
-    return { phone_ciphertext: toByteaHex(enc.ciphertext), phone_iv: toByteaHex(enc.iv), phone_last_four: lastFour(phone) };
+type SignerDeps = Pick<ManageSignersDeps, 'db' | 'piiKey'>;
+
+async function encryptPhone(deps: SignerDeps, phone: string): Promise<Row> {
+  if (!deps.piiKey) throw new Error('PII_ENCRYPTION_KEY is not set');
+  const enc = await encryptPiiSplit(phone, deps.piiKey);
+  return { phone_ciphertext: toByteaHex(enc.ciphertext), phone_iv: toByteaHex(enc.iv), phone_last_four: lastFour(phone) };
+}
+
+/** The contact a new signer links to, and whether it is as that contact's second person. */
+async function linkContact(deps: SignerDeps, input: {
+  email: string;
+  firstName: string;
+  lastName: string;
+  role: SignerRole | undefined;
+  contactId: string | null;
+  onlyOnContact?: boolean;
+}): Promise<{ contactId: string; asCoSigner: boolean }> {
+  const { email } = input;
+  if (input.contactId) {
+    const linked = await maybeOne<{ id: string; email: string | null; spouse_email: string | null }>(
+      'linked contact read',
+      deps.db.from('contacts').select('id, email, spouse_email').eq('id', input.contactId).maybeSingle(),
+    );
+    if (linked) {
+      const primaryMatches = (linked.email ?? '').trim().toLowerCase() === email;
+      const spouseMatches = (linked.spouse_email ?? '').trim().toLowerCase() === email;
+      if (primaryMatches || spouseMatches) return { contactId: linked.id, asCoSigner: spouseMatches && !primaryMatches };
+      if (!input.onlyOnContact && input.role === 'co_signer' && !(linked.spouse_email ?? '').trim()) {
+        const backfill: Row = { spouse_email: email };
+        if (input.firstName) backfill.spouse_first_name = input.firstName;
+        if (input.lastName) backfill.spouse_last_name = input.lastName;
+        await run('co-signer backfill', deps.db.from('contacts').update(backfill).eq('id', linked.id));
+        return { contactId: linked.id, asCoSigner: true };
+      }
+    }
+    // A contact that does not carry this address is never linked: fall through to
+    // matching by the address itself.
+  }
+  if (input.onlyOnContact) {
+    throw new HttpError(409, 'The contact changed while the draft was being made. Read the contact again and retry.', 'contact_changed');
   }
 
-  /** The contact a new signer links to, and whether it is as that contact's second person. */
-  async function linkContact(input: {
+  const pattern = exactIlike(email);
+  const [byEmail, bySpouse] = await Promise.all([
+    rows<{ id: string }>('contact match by email', deps.db.from('contacts').select('id').ilike('email', pattern).limit(2)),
+    rows<{ id: string }>('contact match by co-signer email', deps.db.from('contacts').select('id').ilike('spouse_email', pattern).limit(2)),
+  ]);
+  const matched = new Set([...byEmail, ...bySpouse].map((r) => r.id));
+  if (matched.size > 1) throw ambiguousEmail();
+  if (byEmail.length === 1) return { contactId: byEmail[0].id, asCoSigner: false };
+  if (bySpouse.length === 1) return { contactId: bySpouse[0].id, asCoSigner: true };
+
+  const created = await maybeOne<{ id: string }>(
+    'signer contact insert',
+    deps.db
+      .from('contacts')
+      .insert({ first_name: input.firstName, last_name: input.lastName, email, source: 'esign', status: 'esign_signer' })
+      .select('id')
+      .single(),
+  );
+  if (!created) throw new Error('signer contact insert returned no row');
+  return { contactId: created.id, asCoSigner: false };
+}
+
+/** A checked signer onto a draft, linked to their contact. The owner's editor and the connector both run this. */
+export async function insertSigner(
+  deps: SignerDeps,
+  input: {
+    envelopeId: string;
+    /** Trimmed and lowercased. */
     email: string;
     firstName: string;
     lastName: string;
     role: SignerRole | undefined;
+    order: number;
     contactId: string | null;
-  }): Promise<{ contactId: string; asCoSigner: boolean }> {
-    const { email } = input;
-    if (input.contactId) {
-      const linked = await maybeOne<{ id: string; email: string | null; spouse_email: string | null }>(
-        'linked contact read',
-        deps.db.from('contacts').select('id, email, spouse_email').eq('id', input.contactId).maybeSingle(),
-      );
-      if (linked) {
-        const primaryMatches = (linked.email ?? '').trim().toLowerCase() === email;
-        const spouseMatches = (linked.spouse_email ?? '').trim().toLowerCase() === email;
-        if (primaryMatches || spouseMatches) return { contactId: linked.id, asCoSigner: spouseMatches && !primaryMatches };
-        if (input.role === 'co_signer' && !(linked.spouse_email ?? '').trim()) {
-          const backfill: Row = { spouse_email: email };
-          if (input.firstName) backfill.spouse_first_name = input.firstName;
-          if (input.lastName) backfill.spouse_last_name = input.lastName;
-          await run('co-signer backfill', deps.db.from('contacts').update(backfill).eq('id', linked.id));
-          return { contactId: linked.id, asCoSigner: true };
-        }
-      }
-      // A contact that does not carry this address is never linked: fall through to
-      // matching by the address itself.
-    }
+    /**
+     * The connector's: the address must be the contact's or the spouse's right now. Without it
+     * an address that is neither goes onto a contact, or makes one, as if the owner had typed it.
+     */
+    onlyOnContact?: boolean;
+    /** E.164, or null for none. */
+    phone: string | null;
+  },
+): Promise<{ signerId: string; contactId: string }> {
+  const { envelopeId, email, firstName, lastName, role } = input;
+  const link = await linkContact(deps, { email, firstName, lastName, role, contactId: input.contactId, onlyOnContact: input.onlyOnContact });
+  const row: Row = {
+    envelope_id: envelopeId,
+    contact_id: link.contactId,
+    order: input.order,
+    email,
+    status: 'pending',
+    role: role ?? (link.asCoSigner ? 'co_signer' : 'other'),
+  };
+  if (input.phone) Object.assign(row, await encryptPhone(deps, input.phone));
 
-    const pattern = exactIlike(email);
-    const [byEmail, bySpouse] = await Promise.all([
-      rows<{ id: string }>('contact match by email', deps.db.from('contacts').select('id').ilike('email', pattern).limit(2)),
-      rows<{ id: string }>('contact match by co-signer email', deps.db.from('contacts').select('id').ilike('spouse_email', pattern).limit(2)),
-    ]);
-    const matched = new Set([...byEmail, ...bySpouse].map((r) => r.id));
-    if (matched.size > 1) throw ambiguousEmail();
-    if (byEmail.length === 1) return { contactId: byEmail[0].id, asCoSigner: false };
-    if (bySpouse.length === 1) return { contactId: bySpouse[0].id, asCoSigner: true };
-
-    const created = await maybeOne<{ id: string }>(
-      'signer contact insert',
-      deps.db
-        .from('contacts')
-        .insert({ first_name: input.firstName, last_name: input.lastName, email, source: 'esign', status: 'esign_signer' })
-        .select('id')
-        .single(),
-    );
-    if (!created) throw new Error('signer contact insert returned no row');
-    return { contactId: created.id, asCoSigner: false };
+  const res = await deps.db.from('esign_envelope_signers').insert(row).select('id').single();
+  if (res.error) {
+    if (pgCode(res.error) === '23505') throw duplicateSigner();
+    if (pgCode(res.error) === '55000') throw notDraft();
+    throw res.error;
   }
+  const signerId = (res.data as { id: string }).id;
+  return { signerId, contactId: link.contactId };
+}
 
+export function createManageSignersHandler(deps: ManageSignersDeps): (req: Request) => Promise<Response> {
   async function nameContact(id: string): Promise<NameContact | null> {
     return await maybeOne<NameContact>(
       'contact name read',
@@ -249,25 +299,12 @@ export function createManageSignersHandler(deps: ManageSignersDeps): (req: Reque
         if (s.order === undefined) throw badRequest('The signing order must be a whole number from 0 to 999.', 'invalid_order');
         if (s.contact_id !== undefined && s.contact_id !== null && !isUuid(s.contact_id)) throw badRequest();
 
-        const link = await linkContact({ email, firstName, lastName, role, contactId: (s.contact_id as string | null) ?? null });
-        const row: Row = {
-          envelope_id: envelopeId,
-          contact_id: link.contactId,
-          order: s.order,
-          email,
-          status: 'pending',
-          role: role ?? (link.asCoSigner ? 'co_signer' : 'other'),
-        };
-        if (typeof s.phone === 'string' && s.phone) Object.assign(row, await encryptPhone(s.phone));
-
-        const res = await deps.db.from('esign_envelope_signers').insert(row).select('id').single();
-        if (res.error) {
-          if (pgCode(res.error) === '23505') throw duplicateSigner();
-          if (pgCode(res.error) === '55000') throw notDraft();
-          throw res.error;
-        }
-        const signerId = (res.data as { id: string }).id;
-        return json(200, { success: true, signer_id: signerId, contact_id: link.contactId } satisfies ManageSignersResponse);
+        const { signerId, contactId } = await insertSigner(deps, {
+          envelopeId, email, firstName, lastName, role, order: s.order as number,
+          contactId: (s.contact_id as string | null) ?? null,
+          phone: typeof s.phone === 'string' && s.phone ? s.phone : null,
+        });
+        return json(200, { success: true, signer_id: signerId, contact_id: contactId } satisfies ManageSignersResponse);
       }
 
       if (!isUuid(s.signer_id)) throw badRequest();
@@ -298,7 +335,7 @@ export function createManageSignersHandler(deps: ManageSignersDeps): (req: Reque
       if (s.phone === null || s.phone === '') {
         Object.assign(updates, { phone_ciphertext: null, phone_iv: null, phone_last_four: null });
       } else if (typeof s.phone === 'string') {
-        Object.assign(updates, await encryptPhone(s.phone));
+        Object.assign(updates, await encryptPhone(deps, s.phone));
       }
 
       const current = existing.contact_id ? await nameContact(existing.contact_id) : null;
@@ -309,7 +346,7 @@ export function createManageSignersHandler(deps: ManageSignersDeps): (req: Reque
       const names = sent && (firstName !== before.first || lastName !== before.last) ? { firstName, lastName } : null;
       // A new address links again; the signer's name carries over unless a new one came.
       if (nextEmail !== existing.email) {
-        const link = await linkContact({
+        const link = await linkContact(deps, {
           email: nextEmail,
           firstName: names?.firstName || before.first,
           lastName: names?.lastName || before.last,

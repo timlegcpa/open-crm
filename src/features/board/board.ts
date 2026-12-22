@@ -18,15 +18,16 @@ import {
   type WorkItem,
   type WorkItemPriority,
 } from './api';
+import { doneHint } from './lib/settings';
 
 // ── Lanes ──────────────────────────────────────────────────────────────────
 
-/** The line under each lane's title. Done's must agree with the archive interval in 0008. */
+/** The line under each lane's title. Done's names the owner's archive interval once it is known (boardColumns). */
 export const STAGE_HINTS: Record<BoardStageKey, string> = {
   todo: 'Not started',
   waiting: 'Waiting on someone else',
   doing: 'Being worked on',
-  done: 'Archives after 14 days',
+  done: doneHint(null),
 };
 
 export function isBoardStage(value: string | null | undefined): value is BoardStageKey {
@@ -51,10 +52,10 @@ export interface BoardColumn {
 }
 
 /** The lanes in the owner's order (key breaks a tie); a lane whose row has not loaded keeps its key's place. */
-export function boardColumns(rows: ReadonlyMap<string, BoardStage>): BoardColumn[] {
+export function boardColumns(rows: ReadonlyMap<string, BoardStage>, autoArchiveDays: number | null = null): BoardColumn[] {
   return BOARD_STAGE_KEYS.map((stage, index) => {
     const row = rows.get(stage);
-    return { stage, title: stageLabel(stage, rows), hint: STAGE_HINTS[stage], colour: row?.colour ?? null, order: row?.sort_order ?? index };
+    return { stage, title: stageLabel(stage, rows), hint: stage === 'done' ? doneHint(autoArchiveDays) : STAGE_HINTS[stage], colour: row?.colour ?? null, order: row?.sort_order ?? index };
   })
     .sort((a, b) => a.order - b.order || a.stage.localeCompare(b.stage))
     .map(({ order: _order, ...column }) => column);

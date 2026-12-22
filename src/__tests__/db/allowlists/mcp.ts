@@ -1,6 +1,6 @@
 import type { DomainAllowlist } from './types';
 
-/** 0007_mcp, 0015_mcp and 0017_crm_full_access. */
+/** 0007_mcp, 0015_mcp, 0017_crm_full_access, 0020_mcp_esign, 0023_board_issues and 0024_mcp_delete_contact. */
 export const allowlist: DomainAllowlist = {
   // The owner's view of connected assistants, in Settings. Each refuses anyone but the owner.
   authenticatedCallable: ['mcp_list_grants()', 'mcp_revoke_grant(uuid)'],
@@ -30,8 +30,10 @@ export const allowlist: DomainAllowlist = {
     'mcp_list_requests(uuid,integer,uuid,text,text)',
     'mcp_request_keys_active(jsonb)',
     'mcp_request_audit(uuid,text,jsonb,text,text)',
-    'mcp_create_request(uuid,text,text,jsonb,uuid,text,text)',
-    'mcp_update_request(uuid,uuid,integer,text,text,jsonb,uuid,text,text)',
+    'mcp_create_request(uuid,text,text,jsonb,uuid,text,text,text)',
+    'mcp_update_request(uuid,uuid,integer,text,text,jsonb,uuid,text,text,text)',
+    'mcp_add_request_items(uuid,uuid,text,integer,jsonb,uuid,text,text)',
+    'mcp_request_package(uuid,uuid,uuid,text,text)',
     'mcp_delete_request(uuid,uuid,integer,uuid,text,text)',
     'mcp_claim_reminder(uuid,uuid)',
     'mcp_release_reminder(uuid,timestamp with time zone,timestamp with time zone)',
@@ -55,6 +57,37 @@ export const allowlist: DomainAllowlist = {
     'mcp_read_request_answers(uuid,uuid,uuid,text,text)',
     'mcp_list_documents(uuid,integer,uuid,text,text)',
     'mcp_read_document(uuid,uuid,text,text)',
+    // 0018_mcp_documents: the connector's document and folder tools.
+    'mcp_folder_levels_ensure(uuid,text,text)',
+    'mcp_upload_cap_reached()',
+    'mcp_upload_check(uuid,text,uuid,text,text)',
+    'mcp_file_document(uuid,text,text,text,text,bigint,text,text,uuid,text,text)',
+    'mcp_move_document(uuid,uuid,text,text,uuid,text,text)',
+    'mcp_delete_document(uuid,uuid,uuid,text,text)',
+    'mcp_create_folder(uuid,text,text,uuid,text,text)',
+    'mcp_move_folder(uuid,text,text,text,text,uuid,text,text)',
+    'mcp_delete_folder(uuid,text,text,uuid,text,text)',
+    // 0020_mcp_esign: a document on a contact's file through e-signature.
+    'mcp_esign_snapshot(uuid,uuid)',
+    'mcp_list_esign_envelopes(uuid,integer,uuid,text,text)',
+    'mcp_list_esign_templates(uuid,text,text)',
+    'mcp_get_esign_envelope(uuid,uuid,uuid,text,text)',
+    'mcp_view_esign_page(uuid,uuid,integer,uuid,text,text)',
+    'mcp_prepare_esign_draft(uuid,uuid,uuid,text,text)',
+    'mcp_esign_draft_lock(uuid,uuid,integer)',
+    'mcp_place_esign_boxes(uuid,uuid,integer,jsonb,uuid,text,text)',
+    'mcp_delete_esign_draft(uuid,uuid,integer,uuid,text,text)',
+    'mcp_claim_esign_resend(uuid,uuid,uuid)',
+    'mcp_release_esign_resend(uuid,timestamp with time zone,timestamp with time zone)',
+    // 0023_board_issues: a card's issues, and archiving a card.
+    'mcp_lock_open_card(uuid)',
+    'mcp_list_card_issues(uuid,uuid,text,text)',
+    'mcp_create_card_issue(uuid,text,text,text,date,text,uuid,text,text)',
+    'mcp_update_card_issue(uuid,jsonb,uuid,text,text)',
+    'mcp_delete_card_issue(uuid,uuid,uuid,text,text)',
+    'mcp_set_work_item_archived(uuid,boolean,uuid,text,text)',
+    // 0024_mcp_delete_contact.
+    'mcp_delete_contact_check(uuid,text,uuid,uuid,text,text)',
   ],
   definerWriteExempt: {
     'mcp_revoke_grant(uuid)':

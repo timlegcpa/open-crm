@@ -3,6 +3,7 @@ import { boardRpc, boardTables } from './board';
 import { contactEmails, contactNotes, contacts, organizations, pickLists, portalAccounts } from './crm';
 import { documentFunctions, documentRpc, documentTables } from './documents';
 import { esignFunctions, esignTables } from './esign';
+import { faxFunctions, faxTables } from './fax';
 import { ID } from './ids';
 import { requestFunctions, requestRpc, requestTables } from './requests';
 import type { Row } from './postgrest';
@@ -68,11 +69,13 @@ export async function samplePdf(): Promise<Buffer> {
 const EMPTY_TABLES = [
   'app_settings',
   'audit_logs',
+  'client_emails',
   'client_messages',
   'contact_relationships',
   'contact_upsells',
   'crm_email_campaigns',
   'document_annotations',
+  'document_download_links',
   'esign_envelope_documents',
   'esign_envelope_events',
   'esign_envelope_fields',
@@ -104,6 +107,7 @@ export async function baseScenario(): Promise<Scenario> {
       ...documentTables,
       ...esignTables,
       ...boardTables,
+      ...faxTables,
       client_tasks: [
         {
           id: '00000000-0000-4000-8000-000000000901',
@@ -144,6 +148,8 @@ export async function baseScenario(): Promise<Scenario> {
       },
       ...requestRpc,
       ...documentRpc,
+      /** No scanner is set up, so there is nothing to say about any document. */
+      contact_document_scans: {},
       ...boardRpc,
     },
     functions: {
@@ -151,6 +157,7 @@ export async function baseScenario(): Promise<Scenario> {
       ...requestFunctions,
       ...documentFunctions(await samplePdf()),
       ...esignFunctions,
+      ...faxFunctions(await samplePdf()),
     },
     files: {},
     defaultFile: await samplePdf(),

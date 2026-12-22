@@ -63,13 +63,81 @@ interface FieldRow {
 
 const TEMPLATE_ROLES = new Set(['primary', 'co_signer']);
 
+async function livePageCount(db: EsignDb, envelopeId: string): Promise<number> {
+  const pages = await rows<{ deleted: boolean }>('page read', db.from('esign_envelope_pages').select('id, deleted').eq('envelope_id', envelopeId));
+  return pages.filter((p) => !p.deleted).length;
+}
+
+/** A template's boxes added to a draft. The owner's editor and the connector both run this. */
+export async function applyTemplate(db: EsignDb, b: Record<string, unknown>) {
+  if (!isUuid(b.envelope_id) || !isUuid(b.template_id)) throw badRequest();
+  const scope = b.scope === 'with_co_signer' ? 'with_co_signer' : 'primary_only';
+  const envelope = await maybeOne<{ status: string }>(
+    'envelope read',
+    db.from('esign_envelopes').select('id, status').eq('id', b.envelope_id).maybeSingle(),
+  );
+  if (!envelope) throw envelopeNotFound();
+  if (envelope.status !== 'draft') throw notDraft();
+
+  const [template, templateFields, signers, envelopePages] = await Promise.all([
+    maybeOne<{ page_count: number; deleted_at: string | null }>(
+      'template read',
+      db.from('esign_templates').select('id, page_count, deleted_at').eq('id', b.template_id).maybeSingle(),
+    ),
+    rows<Omit<FieldRow, 'signer_id'> & { role: string }>(
+      'template field read',
+      db.from('esign_template_fields').select('role, page_index, field_type, x, y, width, height').eq('template_id', b.template_id),
+    ),
+    rows<{ id: string; role: string; order: number }>(
+      'signer read',
+      db.from('esign_envelope_signers').select('id, role, order').eq('envelope_id', b.envelope_id).order('order').order('id'),
+    ),
+    livePageCount(db, b.envelope_id as string),
+  ]);
+  if (!template || template.deleted_at) throw new HttpError(404, 'That template no longer exists.', 'template_not_found');
+
+  const firstOf = (role: string) => signers.find((s) => s.role === role)?.id;
+  const primaryId = firstOf('primary');
+  if (!primaryId) throw badRequest('Add a primary signer before applying a template.', 'primary_signer_required');
+  const coSignerId = scope === 'with_co_signer' ? firstOf('co_signer') : undefined;
+  if (scope === 'with_co_signer' && !coSignerId) throw badRequest('Add a co-signer before applying the template with a co-signer.', 'co_signer_required');
+  if (envelopePages === 0) throw badRequest('This envelope has no pages.', 'no_pages');
+
+  let skipped = 0;
+  const toInsert: Array<Record<string, unknown>> = [];
+  for (const f of templateFields) {
+    const signerId = f.role === 'primary' ? primaryId : f.role === 'co_signer' ? coSignerId : undefined;
+    if (!signerId || f.page_index > envelopePages - 1) {
+      skipped += 1;
+      continue;
+    }
+    toInsert.push({
+      envelope_id: b.envelope_id,
+      signer_id: signerId,
+      page_index: f.page_index,
+      field_type: f.field_type,
+      x: Number(f.x),
+      y: Number(f.y),
+      width: Number(f.width),
+      height: Number(f.height),
+      required: true,
+    });
+  }
+  if (toInsert.length === 0) {
+    throw badRequest(`The template has no fields for this scope and these pages (${skipped} skipped).`, 'nothing_to_apply');
+  }
+  await draftWrite(run('field insert', db.from('esign_envelope_fields').insert(toInsert)));
+  return {
+    success: true as const,
+    inserted_count: toInsert.length,
+    skipped_count: skipped,
+    template_page_count: template.page_count,
+    envelope_page_count: envelopePages,
+  };
+}
+
 export function createManageTemplatesHandler(deps: ManageTemplatesDeps): (req: Request) => Promise<Response> {
   const { db } = deps;
-
-  async function livePageCount(envelopeId: string): Promise<number> {
-    const pages = await rows<{ deleted: boolean }>('page read', db.from('esign_envelope_pages').select('id, deleted').eq('envelope_id', envelopeId));
-    return pages.filter((p) => !p.deleted).length;
-  }
 
   async function save(principalId: string, b: Record<string, unknown>) {
     const name = typeof b.name === 'string' ? stripControl(b.name) : '';
@@ -103,7 +171,7 @@ export function createManageTemplatesHandler(deps: ManageTemplatesDeps): (req: R
       throw badRequest('There are no primary signer or co-signer fields to save. Place fields for one of them first.', 'no_template_fields');
     }
     if (templateRows.length > MAX_FIELDS_PER_TEMPLATE) throw badRequest('A template can hold at most 400 fields.', 'too_many_fields');
-    const pageCount = await livePageCount(b.envelope_id as string);
+    const pageCount = await livePageCount(db, b.envelope_id as string);
     if (pageCount === 0) throw badRequest('This envelope has no pages.', 'no_pages');
 
     const created = await db
@@ -125,73 +193,6 @@ export function createManageTemplatesHandler(deps: ManageTemplatesDeps): (req: R
     return { success: true as const, template_id: templateId, field_count: templateRows.length };
   }
 
-  async function apply(b: Record<string, unknown>) {
-    if (!isUuid(b.envelope_id) || !isUuid(b.template_id)) throw badRequest();
-    const scope = b.scope === 'with_co_signer' ? 'with_co_signer' : 'primary_only';
-    const envelope = await maybeOne<{ status: string }>(
-      'envelope read',
-      db.from('esign_envelopes').select('id, status').eq('id', b.envelope_id).maybeSingle(),
-    );
-    if (!envelope) throw envelopeNotFound();
-    if (envelope.status !== 'draft') throw notDraft();
-
-    const [template, templateFields, signers, envelopePages] = await Promise.all([
-      maybeOne<{ page_count: number; deleted_at: string | null }>(
-        'template read',
-        db.from('esign_templates').select('id, page_count, deleted_at').eq('id', b.template_id).maybeSingle(),
-      ),
-      rows<Omit<FieldRow, 'signer_id'> & { role: string }>(
-        'template field read',
-        db.from('esign_template_fields').select('role, page_index, field_type, x, y, width, height').eq('template_id', b.template_id),
-      ),
-      rows<{ id: string; role: string; order: number }>(
-        'signer read',
-        db.from('esign_envelope_signers').select('id, role, order').eq('envelope_id', b.envelope_id).order('order').order('id'),
-      ),
-      livePageCount(b.envelope_id as string),
-    ]);
-    if (!template || template.deleted_at) throw new HttpError(404, 'That template no longer exists.', 'template_not_found');
-
-    const firstOf = (role: string) => signers.find((s) => s.role === role)?.id;
-    const primaryId = firstOf('primary');
-    if (!primaryId) throw badRequest('Add a primary signer before applying a template.', 'primary_signer_required');
-    const coSignerId = scope === 'with_co_signer' ? firstOf('co_signer') : undefined;
-    if (scope === 'with_co_signer' && !coSignerId) throw badRequest('Add a co-signer before applying the template with a co-signer.', 'co_signer_required');
-    if (envelopePages === 0) throw badRequest('This envelope has no pages.', 'no_pages');
-
-    let skipped = 0;
-    const toInsert: Array<Record<string, unknown>> = [];
-    for (const f of templateFields) {
-      const signerId = f.role === 'primary' ? primaryId : f.role === 'co_signer' ? coSignerId : undefined;
-      if (!signerId || f.page_index > envelopePages - 1) {
-        skipped += 1;
-        continue;
-      }
-      toInsert.push({
-        envelope_id: b.envelope_id,
-        signer_id: signerId,
-        page_index: f.page_index,
-        field_type: f.field_type,
-        x: Number(f.x),
-        y: Number(f.y),
-        width: Number(f.width),
-        height: Number(f.height),
-        required: true,
-      });
-    }
-    if (toInsert.length === 0) {
-      throw badRequest(`The template has no fields for this scope and these pages (${skipped} skipped).`, 'nothing_to_apply');
-    }
-    await draftWrite(run('field insert', db.from('esign_envelope_fields').insert(toInsert)));
-    return {
-      success: true as const,
-      inserted_count: toInsert.length,
-      skipped_count: skipped,
-      template_page_count: template.page_count,
-      envelope_page_count: envelopePages,
-    };
-  }
-
   return createHandler({
     name: 'esign-manage-templates',
     allowedOrigins: deps.allowedOrigins,
@@ -201,7 +202,7 @@ export function createManageTemplatesHandler(deps: ManageTemplatesDeps): (req: R
     async handle({ principal, body, json }) {
       const b = objectBody(body);
       if (b.action === 'save_from_envelope') return json(200, (await save(principal.userId, b)) satisfies ManageTemplatesResponse);
-      if (b.action === 'apply_to_envelope') return json(200, (await apply(b)) satisfies ManageTemplatesResponse);
+      if (b.action === 'apply_to_envelope') return json(200, (await applyTemplate(db, b)) satisfies ManageTemplatesResponse);
       throw badRequest();
     },
   });

@@ -2,7 +2,7 @@
 // which screen each answer leads to, the decline path and the text-code step. The sender's
 // names and contact address come from the org's public branding (get_org_branding), never
 // from resolve-token, which does not return them.
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { EdgeError } from '@/lib/edgeCore';
 import type { PublicBranding } from '@/lib/publicEdge';
@@ -72,6 +72,9 @@ beforeEach(() => {
   branding.current = ACME;
 });
 
+// input-otp starts timers of up to 50 ms and never clears them; one firing after the page
+// is torn down fails the run with "window is not defined".
+afterAll(() => new Promise<void>((done) => setTimeout(done, 80)));
 afterEach(() => {
   vi.unstubAllGlobals();
 });

@@ -173,20 +173,29 @@ describe('the tool handlers refuse bad input before any database call', () => {
       rpc,
       outwardCalls,
       db: { rpc },
-      privileged: { openAnswer: outwardCalls, readDocument: outwardCalls },
+      privileged: { openAnswer: outwardCalls, readDocument: outwardCalls, storeDocument: outwardCalls },
+      contactDelete: { begin: outwardCalls, deleteAuthUser: outwardCalls, finish: outwardCalls, expireStartLinks: outwardCalls, release: outwardCalls },
       actor: ID,
       ip: null,
       userAgent: null,
       vocabulary: async () => VOCAB,
-      budget: { sends: 0 },
+      budget: { sends: 0, files: 0 },
       review: createReviewSigner('test-review-secret-0123456789abcdef'),
-      outward: { send: outwardCalls, remind: outwardCalls, receipt: outwardCalls, alert: outwardCalls },
+      siteUrl: 'https://crm.example.com',
+      outward: { send: outwardCalls, remind: outwardCalls, add: outwardCalls, receipt: outwardCalls, contactDeleted: outwardCalls, alert: outwardCalls },
+      esign: {
+        create: outwardCalls, readPages: outwardCalls, send: outwardCalls, resend: outwardCalls, void: outwardCalls,
+        clearFiles: outwardCalls, receipt: outwardCalls,
+      },
+      direct: { faxConfigured: true, sendFax: outwardCalls, compose: outwardCalls, copy: outwardCalls },
       log: { error() {}, warn() {}, info() {} },
     };
   }
 
   const ITEM = { label: 'Signed contract' };
   const TOKEN = 'a'.repeat(32);
+  const FAX = { fax_id: ID, contact_id: ID, document_id: ID, fax_number: '555-555-0142', review_token: TOKEN, confirmed_with_user: true };
+  const MAIL = { email_id: ID, contact_id: ID, review_token: TOKEN, confirmed_with_user: true };
   const OUTWARD = { list_id: ID, contact_id: ID, review_token: TOKEN, confirmed_with_user: true };
 
   it.each([
@@ -212,6 +221,12 @@ describe('the tool handlers refuse bad input before any database call', () => {
     ['set_contact_status', { contact_id: ID, status: 'client', expected_status: 'whatever it was' }],
     ['list_board', { stage: 'made_up' }],
     ['list_board', { contact_id: '' }],
+    ['delete_contact', { contact_id: 'nope', full_name: 'Ada Example', confirmed_with_user: true }],
+    ['delete_contact', { contact_id: ID, full_name: ' ', confirmed_with_user: true }],
+    ['delete_contact', { contact_id: ID, full_name: ['Ada Example'], confirmed_with_user: true }],
+    ['delete_contact', { contact_id: ID, full_name: 'x'.repeat(1001), confirmed_with_user: true }],
+    ['delete_contact', { contact_id: ID, full_name: 'Ada Example' }],
+    ['delete_contact', { contact_id: ID, full_name: 'Ada Example', confirmed_with_user: 'true' }],
     ['create_work_item', { title: '  ' }],
     ['create_work_item', { title: 'x'.repeat(201) }],
     ['create_work_item', { title: 'T', stage: 'made_up' }],
@@ -308,17 +323,39 @@ describe('the tool handlers refuse bad input before any database call', () => {
     ['delete_request', { ...OUTWARD, review_token: '' }],
     ['delete_request', { ...OUTWARD, confirmed_with_user: false }],
     ['delete_request', { ...OUTWARD, list_id: { a: 1 } }],
+    ['list_faxes', { limit: 0 }],
+    ['list_faxes', { limit: 101 }],
+    ['preview_fax', { contact_id: ID, document_id: 'nope', fax_number: '555-555-0142' }],
+    ['preview_fax', { contact_id: ID, document_id: ID, fax_number: '+44 20 7946 0000' }],
+    ['preview_fax', { contact_id: ID, document_id: ID, fax_number: 5555550142 }],
+    ['send_fax', { ...FAX, fax_id: 'nope' }],
+    ['send_fax', { ...FAX, fax_number: '911' }],
+    ['send_fax', { ...FAX, review_token: undefined }],
+    ['send_fax', { ...FAX, confirmed_with_user: 'true' }],
+    ['send_fax', { ...FAX, confirmed_with_user: undefined }],
+    ['preview_client_email', { contact_id: 'nope', subject: 'S', body: 'B' }],
+    ['preview_client_email', { contact_id: ID, subject: ' ', body: 'B' }],
+    ['preview_client_email', { contact_id: ID, subject: 'S\nBcc: x@example.test', body: 'B' }],
+    ['preview_client_email', { contact_id: ID, subject: 'x'.repeat(201), body: 'B' }],
+    ['preview_client_email', { contact_id: ID, subject: 'S', body: ' ' }],
+    ['preview_client_email', { contact_id: ID, subject: 'S', body: 'x'.repeat(10_001) }],
+    ['preview_client_email', { contact_id: ID, subject: 'S', body: 'B', document_id: '' }],
+    ['send_client_email', { ...MAIL, email_id: 'nope' }],
+    ['send_client_email', { ...MAIL, contact_id: '' }],
+    ['send_client_email', { ...MAIL, review_token: 'A'.repeat(32) }],
+    ['send_client_email', { ...MAIL, confirmed_with_user: 'true' }],
+    ['send_client_email', { ...MAIL, confirmed_with_user: undefined }],
   ])('%s %j', async (name, args) => {
     const c = ctx();
     const result = await callTool(name, args as Record<string, unknown>, c);
     expect(result.isError).toBe(true);
     expect(acting(c.rpc)).toEqual([]);
-    // Only the three that record refusals write anything at all.
-    if (!['send_request', 'remind_request', 'delete_request'].includes(name)) expect(c.rpc).not.toHaveBeenCalled();
+    // Only the five that record refusals write anything at all.
+    if (!['send_request', 'remind_request', 'delete_request', 'send_fax', 'send_client_email'].includes(name)) expect(c.rpc).not.toHaveBeenCalled();
     expect(c.outwardCalls).not.toHaveBeenCalled();
   });
 
-  it.each(['send_request', 'remind_request'])('%s checks the spent send budget before anything else', async (name) => {
+  it.each(['send_request', 'remind_request', 'add_to_request'])('%s checks the spent send budget before anything else', async (name) => {
     const c = ctx();
     c.budget.sends = 1;
     const result = await callTool(name, { list_id: 'nope' }, c);
@@ -334,8 +371,22 @@ describe('the tool handlers refuse bad input before any database call', () => {
     expect(c.rpc).toHaveBeenCalledWith('mcp_create_request', {
       p_contact_id: ID, p_title: 'Onboarding', p_intro: null,
       p_items: [{ kind: 'document', label: 'Contract', description: null, required: true, sensitive: false, category: 'contract', tag: 'general', sort_order: 0 }],
-      p_actor: ID, p_ip: null, p_user_agent: null,
+      p_recipient: null, p_actor: ID, p_ip: null, p_user_agent: null,
     });
+  });
+
+  it('bank details are always sent as sensitive, and a recipient only as one of the two', async () => {
+    const c = ctx();
+    c.rpc.mockResolvedValueOnce({ data: { id: ID }, error: null });
+    await callTool('create_request', { contact_id: ID, title: 'T', recipient: 'spouse', items: [{ label: 'Pay', kind: 'bank', sensitive: false }] }, c);
+    expect(c.rpc).toHaveBeenCalledWith('mcp_create_request', expect.objectContaining({
+      p_recipient: 'spouse', p_items: [expect.objectContaining({ kind: 'bank', sensitive: true })],
+    }));
+    for (const recipient of ['both', 'grace@example.com', true, '']) {
+      const r = ctx();
+      expect((await callTool('create_request', { contact_id: ID, title: 'T', recipient, items: [ITEM] }, r)).isError).toBe(true);
+      expect(r.rpc).not.toHaveBeenCalled();
+    }
   });
 
   it('create takes a phone alone, and a blank address is an absent one', async () => {

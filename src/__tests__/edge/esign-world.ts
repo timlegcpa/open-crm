@@ -154,6 +154,14 @@ export async function createWorld(): Promise<World> {
   };
 }
 
+/** The contact a signer is linked to, as esign-manage-signers does: the one with the address, else a new one. */
+async function contactFor(w: World, email: string): Promise<string> {
+  const [found] = await w.q<{ contact_id: string }>(`SELECT contact_id FROM public.contact_emails WHERE lower(email) = lower($1) LIMIT 1`, [email]);
+  if (found) return found.contact_id;
+  const [made] = await w.q<{ id: string }>(`INSERT INTO public.contacts (first_name, last_name, email, source, status) VALUES ('', '', $1, 'esign', 'esign_signer') RETURNING id`, [email]);
+  return made.id;
+}
+
 export async function seedContact(w: World, fields: Record<string, unknown> = {}): Promise<string> {
   const row: Record<string, unknown> = { first_name: 'Ada', last_name: 'Lovelace', email: 'ada@example.com', ...fields };
   const cols = Object.keys(row);
@@ -218,7 +226,7 @@ export async function seedSentEnvelope(
       `INSERT INTO public.esign_envelope_signers (envelope_id, contact_id, "order", role, email, status, token_hash, token_expires_at, invited_at,
          phone_ciphertext, phone_iv, phone_last_four)
        VALUES ($1, $2, $3, $4, $5, 'invited', $6, now() + interval '14 days', now(), $7::text::bytea, $8::text::bytea, $9) RETURNING id`,
-      [envelopeId, s.contactId ?? null, order, s.role ?? 'other', s.email, await sha256Hex(token), ...phoneCols],
+      [envelopeId, s.contactId === undefined ? await contactFor(w, s.email) : s.contactId, order, s.role ?? 'other', s.email, await sha256Hex(token), ...phoneCols],
     );
     await w.q(
       `INSERT INTO public.esign_envelope_fields (envelope_id, signer_id, page_index, field_type, x, y, width, height) VALUES ($1, $2, 0, 'signature', 50, 100, 200, 40)`,
@@ -343,7 +351,7 @@ export async function seedDraft(
     const [row] = await w.q<{ id: string }>(
       `INSERT INTO public.esign_envelope_signers (envelope_id, contact_id, "order", role, email, phone_ciphertext, phone_iv, phone_last_four)
        VALUES ($1, $2, $3, $4, $5, $6::text::bytea, $7::text::bytea, $8) RETURNING id`,
-      [envelopeId, s.contactId ?? null, order++, s.role ?? 'other', s.email, ...phone],
+      [envelopeId, s.contactId === undefined ? await contactFor(w, s.email) : s.contactId, order++, s.role ?? 'other', s.email, ...phone],
     );
     signerIds.push(row.id);
   }

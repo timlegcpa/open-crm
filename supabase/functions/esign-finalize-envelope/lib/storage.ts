@@ -8,6 +8,8 @@
 //                     here (src/features/documents/__tests__/clientDocumentsStorageDeleteGuard.test.ts):
 //                     one object backs a documents row for every signer.
 
+import { createDocumentDoor, type DoorClient } from '../../_shared/document-door.ts';
+
 export interface EsignStorage {
   /** Store a working object. `upsert: false` refuses an existing path (throws). */
   putWorking(path: string, bytes: Uint8Array, options: { upsert: boolean }): Promise<void>;
@@ -50,6 +52,7 @@ export async function walkWorking(storage: EsignStorage, prefix: string): Promis
 
 /** The slice of a supabase-js client this module calls. */
 export interface StorageClient {
+  rpc: DoorClient['rpc'];
   storage: {
     from(bucket: string): {
       upload(
@@ -58,6 +61,7 @@ export interface StorageClient {
         options: { contentType: string; upsert: boolean },
       ): PromiseLike<{ error: { message: string; statusCode?: string | number } | null }>;
       download(path: string): PromiseLike<{ data: Blob | null; error: { message: string } | null }>;
+      createSignedUrl(path: string, seconds: number): PromiseLike<{ data: { signedUrl: string } | null; error: unknown }>;
       list(
         folder: string,
         options: { limit: number; offset: number; sortBy?: { column: string; order: string } },
@@ -78,20 +82,16 @@ function isDuplicate(error: { message: string; statusCode?: string | number }): 
   return /already exists|duplicate/i.test(error.message) || String(error.statusCode ?? '') === '409';
 }
 
-async function bytesOf(op: string, res: { data: Blob | null; error: unknown }): Promise<Uint8Array> {
-  if (res.error || !res.data) throw new StorageFailure(op);
-  return new Uint8Array(await res.data.arrayBuffer());
-}
-
 /** EsignStorage over the service client. Bucket names are literals so the delete guard can read them. */
 export function supabaseEsignStorage(client: StorageClient): EsignStorage {
+  const door = createDocumentDoor(client);
   return {
     async putWorking(path, bytes, { upsert }) {
       const { error } = await client.storage.from('esign-working').upload(path, bytes, { contentType: 'application/pdf', upsert });
       if (error) throw new StorageFailure('working upload');
     },
     async getWorking(path) {
-      return bytesOf('working download', await client.storage.from('esign-working').download(path));
+      return await door.read(path, 'esign-working');
     },
     async listWorking(folder, offset, limit) {
       const { data, error } = await client.storage
@@ -115,7 +115,7 @@ export function supabaseEsignStorage(client: StorageClient): EsignStorage {
       throw new StorageFailure('document upload');
     },
     async getDocument(path) {
-      return bytesOf('document download', await client.storage.from('client-documents').download(path));
+      return await door.read(path);
     },
   };
 }

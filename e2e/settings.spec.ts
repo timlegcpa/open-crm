@@ -12,6 +12,7 @@ test('every settings section opens from the section list', async ({ page, mock }
   const expected: [string, string, RegExp | string][] = [
     ['Lists', 'lists', 'Every contact sits in one stage.'],
     ['Lead intake', 'lead-intake', 'Let another system send leads straight in.'],
+    ['Board', 'board', 'A card archives itself after this many days in Done.'],
     ['Requests', 'requests', 'Send reminders automatically'],
     ['Security', 'security', `You sign in as ${OWNER.email}.`],
     ['AI connector', 'connector', 'Connector address'],

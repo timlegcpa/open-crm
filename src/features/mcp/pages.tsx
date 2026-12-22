@@ -26,10 +26,10 @@ import { connectorUrl, decideRequest, listGrants, mcpKeys, readRequest, revokeGr
 
 /**
  * The version of the wording below. The screen sends it with an approval, and the server
- * grants a connection only when it equals mcp_consent_version() in 0015_mcp.sql. Bump both
+ * grants a connection only when it equals mcp_consent_version() in 0025_connector_consent.sql. Bump both
  * together whenever CAN or CANNOT changes (src/__tests__/db/mcp.test.ts holds them equal).
  */
-export const CONSENT_VERSION = 3;
+export const CONSENT_VERSION = 4;
 
 /**
  * What a connected assistant can and cannot do, as the consent screen states it. Every
@@ -38,20 +38,27 @@ export const CONSENT_VERSION = 3;
  */
 export const CAN = [
   'Search and read whole contact records: their businesses, quotes, notes, email addresses and portal accounts',
-  'Add contacts and businesses, and update any contact detail but the email address',
+  'Add contacts and businesses, and update any contact detail, email addresses included',
+  'Delete a contact and their record when you confirm, at most 10 in 24 hours; stored files stay',
   'Move a contact to another pipeline stage',
   'Log call notes, correct a note, and delete a note you confirm',
   'Record proposed quotes, and accept or delete a proposed quote you confirm',
-  "Read a contact's request answers, sensitive ones included, and list their documents and read their text files",
-  'Read, add, edit, move and note cards on your work board',
-  'Draft requests, and send, remind, accept the answers on or close a request you confirm',
-  'See every open request, and pause or resume its reminders',
+  "Read a contact's request answers, sensitive ones and bank account numbers included, and list their documents and read their text files",
+  "Upload files to a contact when you confirm (the contact can see them at once), and delete a contact's documents and folders when you confirm",
+  "Move and rename a contact's documents, and make, move and rename their folders",
+  'Read, add, edit, move, archive and note cards on your work board and the issues inside them, and delete an issue you confirm',
+  'Draft requests, ones for bank details included, and send, remind, add items to, accept the answers on, close or delete a request you confirm',
+  "Send a request you confirm to a contact's spouse or partner, who can then open that contact's whole portal",
+  'See every open request, pause or resume its reminders, and get the link to its download page, which only you can open',
+  "See a contact's e-signature envelopes and your saved templates, and see and read the pages of a contact's PDF by putting it in an envelope",
+  'Draft envelopes for a contact and their spouse, and when you confirm, send one, email a new signing link, cancel one it sent or delete its draft',
+  "Fax a contact's PDF when you confirm, only to numbers you have faxed or allowed",
+  'Email one contact when you confirm, with a one-time link to one of their documents if you ask for it',
 ];
 export const CANNOT = [
-  'Delete a contact',
   'Change or delete an accepted quote',
-  "Change the email a client signs in to the portal with",
-  'Open a PDF, an image or a spreadsheet',
+  'Change the email a client signs in to the portal with',
+  'Open an image or a spreadsheet, or a PDF except as the pages of an envelope',
 ];
 
 function Centered({ children }: { children: ReactNode }) {

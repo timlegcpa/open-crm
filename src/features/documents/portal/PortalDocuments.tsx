@@ -1,31 +1,38 @@
 import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FolderInput, FolderPlus, Loader2, Trash2, Upload } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, Folder, FolderInput, FolderPlus, Loader2, Trash2, Upload } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { ClickRegion } from '@/components/ui/click-region';
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { toast } from '@/components/ui/sonner';
-import { EmptyState, PageHeader, Panel, Surface } from '@/components/layout/page';
+import { EmptyState, PageHeader } from '@/components/layout/page';
 import { useAuth } from '@/lib/auth';
 import { getErrorMessage } from '@/lib/errors';
 import { splitFilename } from '@/lib/format';
+import { safeStorage, storageKey } from '@/lib/storage';
+import { cn } from '@/lib/utils';
 import { usePublicBranding } from '@/hooks/usePublicBranding';
 import {
   createFolder, deleteDocument, documentKeys, downloadDocument, folderChildCounts, folderKeys,
   listAllFolders, listDocumentsAtPath, listFoldersAtPath, listSharedWithMe, moveDocument,
   previewDocument, purgeFolder, renameDocument, renameFolder, uploadDocument,
 } from '../api';
+import { CloudPickButtons } from '../cloud/CloudPickButtons';
 import { runBulk, type BulkResult } from '../lib/bulkRun';
 import { childPath } from '../lib/folderPath';
-import { validateName, validateUploadFiles } from '../lib/documentNames';
+import { ALLOWED_TYPES, validateName, validateUploadFiles } from '../lib/documentNames';
 import { refOf, type ClientDocument, type ClientFolder, type Section } from '../types';
 import type { UploadItem } from './types';
-import { usePathNav } from './usePathNav';
-import PortalDocsBreadcrumb from './PortalDocsBreadcrumb';
-import PortalDocsGoUpRow from './PortalDocsGoUpRow';
+import { buildFolderTree, GROUP_LABELS, HOME, layoutFor, pathParts, placeName, trail, type DocsGroup, type DocsLocation } from './explorerModel';
+import { branchKey, FolderTree, type TreeGroup } from './FolderTree';
 import PortalDocsFolderRow from './PortalDocsFolderRow';
 import PortalDocsFileRow from './PortalDocsFileRow';
-import PortalDocsUploadBanner from './PortalDocsUploadBanner';
+import type { RowDensity } from './RowActions';
+import { UploadPanel } from './UploadPanel';
+import { useWidth } from './useWidth';
 import {
   BulkDeleteDialog, BulkMoveDialog, DeleteFileDialog, DeleteFolderDialog, MoveDialog, NewFolderDialog,
   RenameDialog, type RenameTarget,
@@ -37,6 +44,12 @@ const DocumentViewer = lazy(() => import('../viewer/DocumentViewer'));
 /** The in-page drag of a file row onto a folder (never a desktop file). */
 const DRAG_TYPE = 'application/x-document-id';
 const STALE_MS = 2 * 60 * 1000;
+
+/** The pane widths a client dragged to, per browser and per set of open panes. */
+const paneStorage = {
+  getItem: (name: string) => safeStorage.get(storageKey('portal-docs', name)),
+  setItem: (name: string, value: string) => void safeStorage.set(storageKey('portal-docs', name), value),
+};
 
 /** Notices are client-facing: an error's message is shown, never its internals. */
 function failed(title: string, err: unknown) {
@@ -55,25 +68,26 @@ function reportBulk(result: BulkResult, noun: string, verb: string) {
 }
 
 /** One section's current folder: its folders, its files and what each folder holds. */
-function useSectionListing(contactId: string | null, path: string, heldBy: Section) {
-  const enabled = !!contactId;
+function useSectionListing(contactId: string | null, path: string, heldBy: Section | null) {
+  const enabled = !!contactId && heldBy !== null;
   const id = contactId ?? '';
+  const held = heldBy ?? 'client';
   const folders = useQuery({
-    queryKey: folderKeys.atPath(id, path, heldBy),
-    queryFn: () => listFoldersAtPath(id, path, heldBy),
+    queryKey: folderKeys.atPath(id, path, held),
+    queryFn: () => listFoldersAtPath(id, path, held),
     enabled,
     staleTime: STALE_MS,
   });
   const files = useQuery({
-    queryKey: documentKeys.atPath(id, path, heldBy),
-    queryFn: () => listDocumentsAtPath(id, path, heldBy),
+    queryKey: documentKeys.atPath(id, path, held),
+    queryFn: () => listDocumentsAtPath(id, path, held),
     enabled,
     staleTime: STALE_MS,
   });
   const folderPaths = useMemo(() => (folders.data ?? []).map((f) => childPath(path, f.name)), [folders.data, path]);
   const counts = useQuery({
-    queryKey: folderKeys.childCounts(id, folderPaths, heldBy),
-    queryFn: () => folderChildCounts(id, folderPaths, heldBy),
+    queryKey: folderKeys.childCounts(id, folderPaths, held),
+    queryFn: () => folderChildCounts(id, folderPaths, held),
     enabled: enabled && folderPaths.length > 0,
     staleTime: STALE_MS,
   });
@@ -100,18 +114,15 @@ export default function PortalDocuments() {
   const { displayName: orgName } = usePublicBranding();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // The owner's section ('owner', "Shared with you"): read-only here.
-  const ownerNav = usePathNav('/');
-  // The client's own section ('client', "Your uploads").
-  const clientNav = usePathNav('/');
-  const ownerPath = ownerNav.path;
-  const clientPath = clientNav.path;
-
-  const owner = useSectionListing(contactId, ownerPath, 'owner');
-  const mine = useSectionListing(contactId, clientPath, 'client');
+  const [loc, setLoc] = useState<DocsLocation>(HOME);
+  const section: Section | null = loc.group === 'owner' || loc.group === 'client' ? loc.group : null;
+  const path = loc.group === null ? '/' : loc.path;
+  // The client writes in 'client' ("Your uploads") only; everything else is read-only here.
+  const editable = section === 'client';
+  const listing = useSectionListing(contactId, path, section);
 
   // Documents of a related contact that were shared with this one: read-only, wherever filed.
-  const { data: sharedDocs = [] } = useQuery({
+  const shared = useQuery({
     queryKey: documentKeys.sharedWithMe(contactId ?? ''),
     queryFn: () => listSharedWithMe(contactId ?? ''),
     enabled: !!contactId,
@@ -135,12 +146,63 @@ export default function PortalDocuments() {
   const [draggedFileId, setDraggedFileId] = useState<string | null>(null);
   const dragCounter = useRef(0);
 
-  const { data: allFolders = [] } = useQuery({
-    queryKey: folderKeys.listAll(contactId ?? '', 'client'),
-    queryFn: () => listAllFolders(contactId ?? '', 'client'),
-    enabled: !!contactId && (!!moveTarget || showBulkMove),
+  const ownerFolders = useQuery({
+    queryKey: folderKeys.listAll(contactId ?? '', 'owner'),
+    queryFn: () => listAllFolders(contactId ?? '', 'owner'),
+    enabled: !!contactId,
     staleTime: STALE_MS,
   });
+  const clientFolders = useQuery({
+    queryKey: folderKeys.listAll(contactId ?? '', 'client'),
+    queryFn: () => listAllFolders(contactId ?? '', 'client'),
+    enabled: !!contactId,
+    staleTime: STALE_MS,
+  });
+  const allFolders = clientFolders.data ?? [];
+  const sharedDocs = shared.data ?? [];
+  const treeGroups = useMemo<TreeGroup[]>(
+    () => [
+      { group: 'owner', folders: buildFolderTree(ownerFolders.data ?? []) },
+      { group: 'client', folders: buildFolderTree(clientFolders.data ?? []) },
+      ...(shared.data?.length ? [{ group: 'shared' as const, folders: [] }] : []),
+    ],
+    [ownerFolders.data, clientFolders.data, shared.data],
+  );
+
+  // --- Getting around ---
+
+  const { ref: explorerRef, width } = useWidth();
+  const layout = layoutFor(width);
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set([branchKey('owner', '/'), branchKey('client', '/')]));
+  const [folderSheetOpen, setFolderSheetOpen] = useState(false);
+  const placeRef = useRef<HTMLHeadingElement>(null);
+  const previewFrom = useRef<HTMLElement | null>(null);
+
+  const navigate = (to: DocsLocation) => {
+    setLoc(to);
+    setSelectedIds(new Set());
+    // Everything above the open folder is unfolded, so the tree always shows where it is.
+    setExpanded((prev) => new Set([...prev, ...trail(to).slice(0, -1).flatMap((l) => (l.group === null ? [] : [branchKey(l.group, l.path)]))]));
+  };
+  /** The row just pressed leaves the page, so the keyboard goes to the name of the new place, which is also read out. */
+  const goTo = (to: DocsLocation) => {
+    navigate(to);
+    requestAnimationFrame(() => placeRef.current?.focus());
+  };
+  const toggleBranch = (key: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  const openFolder = (name: string) => {
+    if (loc.group) goTo({ group: loc.group, path: childPath(loc.path, name) });
+  };
+  /** Where a new file or folder goes: the open folder of the client's own, else the top of it. */
+  const writePath = editable ? path : '/';
+  const goToUploads = () => {
+    if (!editable) goTo({ group: 'client', path: '/' });
+  };
 
   const invalidateAll = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: documentKeys.all });
@@ -150,7 +212,7 @@ export default function PortalDocuments() {
   // --- Writes (all on the client's own section; RLS refuses anything else) ---
 
   const createFolderM = useMutation({
-    mutationFn: (name: string) => createFolder(contactId ?? '', name, clientPath, 'client'),
+    mutationFn: (name: string) => createFolder(contactId ?? '', name, writePath, 'client'),
     onSettled: invalidateAll,
   });
   const renameM = useMutation({
@@ -173,7 +235,7 @@ export default function PortalDocuments() {
   });
   const uploadM = useMutation({
     mutationFn: (item: UploadItem) =>
-      uploadDocument({ file: item.file, contactId: contactId ?? '', folderPath: item.targetPath, heldBy: 'client' }),
+      uploadDocument({ file: item.file, contactId: contactId ?? '', folderPath: item.targetPath, heldBy: 'client', signal: item.signal }),
   });
   const bulkDeleteM = useMutation({
     mutationFn: async ({ files, folders }: { files: ClientDocument[]; folders: ClientFolder[] }) => {
@@ -199,10 +261,10 @@ export default function PortalDocuments() {
     });
   }, []);
 
-  const visibleIds = useMemo(() => [...mine.folders.map((f) => f.id), ...mine.files.map((f) => f.id)], [mine.folders, mine.files]);
+  const visibleIds = useMemo(() => !editable ? [] : [...listing.folders.map((f) => f.id), ...listing.files.map((f) => f.id)], [editable, listing.folders, listing.files]);
   const allSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.has(id));
-  const selectedFiles = useMemo(() => mine.files.filter((f) => selectedIds.has(f.id)), [mine.files, selectedIds]);
-  const selectedFolders = useMemo(() => mine.folders.filter((f) => selectedIds.has(f.id)), [mine.folders, selectedIds]);
+  const selectedFiles = useMemo(() => listing.files.filter((f) => selectedIds.has(f.id)), [listing.files, selectedIds]);
+  const selectedFolders = useMemo(() => listing.folders.filter((f) => selectedIds.has(f.id)), [listing.folders, selectedIds]);
   const selectedCount = selectedFiles.length + selectedFolders.length;
 
   const toggleSelectAll = () => {
@@ -224,29 +286,53 @@ export default function PortalDocuments() {
 
   const runUploadBatch = useCallback(async (items: UploadItem[]) => {
     for (const item of items) {
-      setUploadQueue((prev) => prev.map((it) => (it.file === item.file ? { ...it, status: 'uploading' } : it)));
+      // The account that picked it is gone: nothing of its is sent, or left on the list.
+      const dropped = () => {
+        if (item.signal?.aborted) setUploadQueue((prev) => prev.filter((it) => it.file !== item.file));
+        return item.signal?.aborted === true;
+      };
+      if (dropped()) continue;
+      setUploadQueue((prev) => prev.map((it) => (it.file === item.file ? { ...it, status: 'uploading', reason: undefined } : it)));
       try {
         await uploadM.mutateAsync(item);
         setUploadQueue((prev) => prev.map((it) => (it.file === item.file ? { ...it, status: 'done' } : it)));
       } catch (err) {
-        setUploadQueue((prev) => prev.map((it) => (it.file === item.file ? { ...it, status: 'error' } : it)));
-        failed(`${item.file.name} was not uploaded`, err);
+        if (dropped()) continue;
+        const reason = getErrorMessage(err, 'Something went wrong. Try again.');
+        setUploadQueue((prev) => prev.map((it) => (it.file === item.file ? { ...it, status: 'error', reason } : it)));
       }
     }
     invalidateAll();
-    setTimeout(() => setUploadQueue((prev) => prev.filter((it) => it.status !== 'done')), 2000);
   }, [uploadM, invalidateAll]);
 
-  const queueFiles = useCallback(async (fileList: File[], targetPath: string) => {
-    const { accepted, rejected } = await validateUploadFiles(fileList);
-    for (const r of rejected) toast.error(`Skipped ${r.file.name}`, { description: `Not uploaded: ${r.reason}.` });
-    if (accepted.length === 0) return;
-    const items: UploadItem[] = accepted.map((file) => ({ file, status: 'pending', targetPath }));
-    setUploadQueue((prev) => [...prev, ...items]);
+  const enqueue = useCallback((items: UploadItem[]) => {
     const next = uploadChainRef.current.then(() => runUploadBatch(items));
     // One failed batch must never break the chain for the next drop.
     uploadChainRef.current = next.catch(() => {});
   }, [runUploadBatch]);
+
+  const queueFiles = useCallback(async (fileList: File[], targetPath: string, signal?: AbortSignal) => {
+    const { accepted, rejected } = await validateUploadFiles(fileList);
+    if (signal?.aborted) return;
+    const items: UploadItem[] = accepted.map((file) => ({ file, status: 'pending', targetPath, signal }));
+    const refused: UploadItem[] = rejected.map((r) => ({ file: r.file, status: 'error', targetPath, reason: `Not uploaded: ${r.reason}.`, refused: true }));
+    // A finished upload makes way for the next one; anything still going stays listed.
+    setUploadQueue((prev) => [...(prev.some((it) => it.status === 'pending' || it.status === 'uploading') ? prev : []), ...items, ...refused]);
+    if (items.length > 0) enqueue(items);
+  }, [enqueue]);
+
+  const retryUpload = (item: UploadItem) => {
+    setUploadQueue((prev) => prev.map((it) => (it.file === item.file ? { ...it, status: 'pending', reason: undefined } : it)));
+    enqueue([item]);
+  };
+
+  /** Every way a file comes in ends here: the button, a drop, a cloud pick. */
+  const receiveFiles = (picked: File[], signal?: AbortSignal) => {
+    if (picked.length === 0) return;
+    // Go to where the file lands, so the client sees it arrive.
+    goToUploads();
+    void queueFiles(picked, writePath, signal);
+  };
 
   const handleUploadClick = () => {
     if (!contactId) return;
@@ -255,8 +341,8 @@ export default function PortalDocuments() {
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList = Array.from(e.target.files ?? []);
-    if (fileList.length > 0) void queueFiles(fileList, clientPath);
     e.target.value = '';
+    receiveFiles(fileList);
   };
 
   // --- Drag and drop (the client's own section) ---
@@ -291,8 +377,7 @@ export default function PortalDocuments() {
       setDraggedFileId(null);
       return;
     }
-    const dropped = Array.from(e.dataTransfer.files);
-    if (dropped.length > 0) void queueFiles(dropped, clientPath);
+    receiveFiles(Array.from(e.dataTransfer.files));
   };
 
   const handleFolderDragOver = useCallback((e: React.DragEvent, folderName: string) => {
@@ -314,7 +399,7 @@ export default function PortalDocuments() {
     dragCounter.current = 0;
     setIsDragging(false);
     setFolderDropTarget(null);
-    const dest = childPath(clientPath, folderName);
+    const dest = childPath(writePath, folderName);
     const draggedId = draggedFileIdRef.current;
     if (draggedId) {
       setDraggedFileId(null);
@@ -325,7 +410,7 @@ export default function PortalDocuments() {
     }
     const dropped = Array.from(e.dataTransfer.files);
     if (dropped.length > 0) void queueFiles(dropped, dest);
-  }, [clientPath, moveM, queueFiles]);
+  }, [writePath, moveM, queueFiles]);
 
   const handleFileRowDragStart = useCallback((e: React.DragEvent<HTMLLIElement>, id: string) => {
     setDraggedFileId(id);
@@ -350,12 +435,15 @@ export default function PortalDocuments() {
   }, []);
 
   const handlePreview = useCallback((doc: ClientDocument) => {
+    previewFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setPreviewDoc(doc);
-    // The preview opens below the lists; bring it into view.
-    requestAnimationFrame(() => {
-      document.getElementById('portal-docs-preview')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
   }, []);
+
+  const closePreview = () => {
+    setPreviewDoc(null);
+    // On a phone the sheet holds the focus until it has gone; it hands it back itself.
+    if (layout !== 'phone') requestAnimationFrame(() => previewFrom.current?.focus());
+  };
 
   const handleFolderRename = useCallback((f: ClientFolder) => {
     setRenameTarget({ id: f.id, name: f.name, type: 'folder' });
@@ -440,6 +528,7 @@ export default function PortalDocuments() {
   const handleBulkDelete = async () => {
     try {
       reportBulk(await bulkDeleteM.mutateAsync({ files: selectedFiles, folders: selectedFolders }), 'item', 'Deleted');
+      if (previewDoc && selectedIds.has(previewDoc.id)) setPreviewDoc(null);
     } catch (err) {
       failed('Nothing was deleted', err);
     } finally {
@@ -468,191 +557,290 @@ export default function PortalDocuments() {
     );
   }
 
-  const ownerEmpty = owner.folders.length === 0 && owner.files.length === 0;
-  const mineEmpty = mine.folders.length === 0 && mine.files.length === 0;
+  const previewing = previewDoc !== null && layout !== 'phone';
+  // With a document open beside the list there is not room for the tree too, until it is wide.
+  const showTree = layout === 'wide' || (layout === 'mid' && !previewing);
+  const density: RowDensity = layout === 'phone' || previewing ? 'compact' : 'full';
+  const places = trail(loc);
+  const parent = places.length > 1 ? places[places.length - 2] : null;
+  const uploadsName = pathParts(writePath).pop() ?? GROUP_LABELS.client;
+
+  const tree = (
+    <FolderTree
+      groups={treeGroups}
+      location={loc}
+      expanded={expanded}
+      onToggle={toggleBranch}
+      onNavigate={(to) => {
+        // From the pane the reader stays in the tree; from the sheet, focus goes to the new place's name.
+        setFolderSheetOpen(false);
+        navigate(to);
+      }}
+    />
+  );
+
+  const emptyText =
+    section === 'owner'
+      ? pathParts(path).length > 0
+        ? 'This folder is empty.'
+        : `Nothing has been shared with you yet. Anything ${orgName ?? 'we'} share${orgName ? 's' : ''} appears here.`
+      : pathParts(path).length > 0
+        ? 'This folder is empty. Drop files here or use Upload.'
+        : `Nothing uploaded yet. Drop files here or use Upload, and they go straight to ${orgName ?? 'us'}.`;
+
+  const groupHints: Record<DocsGroup, string> = {
+    owner: `From ${orgName ?? 'us'}, to view and download`,
+    client: `Files you send to ${orgName ?? 'us'}`,
+    shared: 'From a related account, to view and download',
+  };
+
+  let rows: React.ReactNode;
+  if (loc.group === null) {
+    rows = treeGroups.map(({ group }) => (
+      <li key={group} className="border-b border-border">
+        <ClickRegion onClick={() => goTo({ group, path: '/' })} className="flex w-full min-w-0 items-center gap-2.5 px-3.5 py-3 hover:bg-muted/60">
+          <Folder size={18} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-semibold text-foreground">{GROUP_LABELS[group]}</span>
+            <span className="block truncate text-[12.5px] text-muted-foreground">{groupHints[group]}</span>
+          </span>
+          <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+        </ClickRegion>
+      </li>
+    ));
+  } else if (loc.group === 'shared') {
+    rows = sharedDocs.map((file) => (
+      <PortalDocsFileRow key={file.id} file={file} editable={false} density={density} open={previewDoc?.id === file.id} onPreview={handlePreview} onDownload={handleDownload} />
+    ));
+  } else if (listing.loading) {
+    rows = <ListMessage loading />;
+  } else if (listing.error) {
+    rows = <ListMessage>{editable ? 'Your uploads' : 'These documents'} could not be loaded. Refresh the page to try again.</ListMessage>;
+  } else if (listing.folders.length === 0 && listing.files.length === 0) {
+    rows = <ListMessage>{emptyText}</ListMessage>;
+  } else {
+    rows = (
+      <>
+        {listing.folders.map((folder) => (
+          <PortalDocsFolderRow
+            key={folder.id}
+            folder={folder}
+            childCounts={listing.counts[childPath(path, folder.name)]}
+            section={editable ? 'client' : 'owner'}
+            density={density}
+            onOpen={openFolder}
+            {...(editable && {
+              selected: selectedIds.has(folder.id),
+              isDrop: folderDropTarget === folder.name,
+              onToggleSelect: toggleSelect,
+              onRename: handleFolderRename,
+              onDelete: setDeleteFolderTarget,
+              onFolderDragOver: handleFolderDragOver,
+              onFolderDragLeave: handleFolderDragLeave,
+              onFolderDrop: handleFolderDrop,
+            })}
+          />
+        ))}
+        {listing.files.map((file) => (
+          <PortalDocsFileRow
+            key={file.id}
+            file={file}
+            editable={editable}
+            density={density}
+            open={previewDoc?.id === file.id}
+            onPreview={handlePreview}
+            onDownload={handleDownload}
+            {...(editable && {
+              selected: selectedIds.has(file.id),
+              isDragged: draggedFileId === file.id,
+              onToggleSelect: toggleSelect,
+              onRename: handleFileRename,
+              onMove: setMoveTarget,
+              onDelete: setDeleteTarget,
+              onDragStart: handleFileRowDragStart,
+              onDragEnd: handleFileRowDragEnd,
+            })}
+          />
+        ))}
+      </>
+    );
+  }
+
+  const list = (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex min-h-11 shrink-0 items-center gap-1 border-b border-border px-2 py-1">
+        {parent && (
+          <Button variant="ghost" size="icon" className="h-9 w-9 shrink-0" aria-label={`Back to ${placeName(parent)}`} onClick={() => goTo(parent)}>
+            <ChevronLeft size={18} />
+          </Button>
+        )}
+        <div className="min-w-0 flex-1 px-1.5">
+          {!showTree && parent && <p className="truncate text-[12px] text-muted-foreground">{placeName(parent)}</p>}
+          {showTree && places.length > 2 && (
+            <nav aria-label="You are in" className="flex min-w-0 flex-wrap items-center gap-1 text-[12px] text-muted-foreground">
+              {places.slice(1, -1).map((place) => (
+                <span key={place.group === null ? '' : place.path} className="flex min-w-0 items-center gap-1">
+                  <ClickRegion onClick={() => goTo(place)} className="truncate rounded-sm underline-offset-2 hover:underline">
+                    {placeName(place)}
+                  </ClickRegion>
+                  <ChevronRight size={12} aria-hidden="true" className="shrink-0" />
+                </span>
+              ))}
+            </nav>
+          )}
+          <h2 ref={placeRef} tabIndex={-1} className="truncate rounded-sm text-[14px] font-semibold text-foreground outline-none">
+            {placeName(loc)}
+          </h2>
+        </div>
+        {!showTree && (
+          <Button variant="outline" size="sm" className="h-9 shrink-0 gap-1" onClick={() => setFolderSheetOpen(true)}>
+            Folders <ChevronDown size={14} aria-hidden="true" />
+          </Button>
+        )}
+      </div>
+
+      {visibleIds.length > 0 && (
+        <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-2 border-b border-border px-3.5 py-1.5">
+          <Checkbox checked={allSelected} onCheckedChange={toggleSelectAll} aria-label="Select everything in this folder" />
+          <span className="text-[13px] text-muted-foreground">{selectedCount > 0 ? `${selectedCount} selected` : 'Select all'}</span>
+          {selectedCount > 0 && (
+            <div className="ml-auto flex flex-wrap gap-2">
+              {selectedFiles.length > 0 && (
+                <Button variant="outline" size="sm" className="h-7 gap-1 text-xs" onClick={() => setShowBulkMove(true)}>
+                  <FolderInput size={13} aria-hidden="true" /> Move
+                </Button>
+              )}
+              <Button variant="outline" size="sm" className="h-7 gap-1 text-xs text-destructive" onClick={() => setShowBulkDelete(true)}>
+                <Trash2 size={13} aria-hidden="true" /> Delete
+              </Button>
+              <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => setSelectedIds(new Set())}>
+                Clear
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+
+      <ul aria-label={placeName(loc)} className="min-h-0 flex-1 overflow-y-auto">
+        {rows}
+      </ul>
+    </div>
+  );
+
+  const viewer = previewDoc && (
+    <Suspense fallback={<div className="flex h-full items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-label="Loading" /></div>}>
+      <DocumentViewer
+        docId={previewDoc.id}
+        name={previewDoc.original_filename}
+        fallbackMimeType={previewDoc.mime_type}
+        onClose={closePreview}
+        onDownload={() => void handleDownload(previewDoc)}
+        onLoadPreview={() => previewDocument(refOf(previewDoc))}
+      />
+    </Suspense>
+  );
 
   return (
     <TooltipProvider>
-      <div className="flex min-w-0 flex-col gap-4">
-        <PageHeader title="Documents" subtitle="Encrypted, and yours to download any time." />
-
-        <PortalDocsUploadBanner
-          fileInputRef={fileInputRef}
-          orgName={orgName}
-          uploadQueue={uploadQueue}
-          onUploadClick={handleUploadClick}
-          onFileInputChange={handleFileInputChange}
-        />
-
-        {/* The owner's section: read-only to the client. */}
-        <Panel title="Shared with you">
-          {ownerNav.inSubfolder && (
-            <PortalDocsBreadcrumb pathParts={ownerNav.pathParts} navigateToIndex={ownerNav.navigateToIndex} homeLabel="Shared with you" />
-          )}
-          <ul aria-label="Shared with you">
-            {ownerNav.inSubfolder && <PortalDocsGoUpRow onGoUp={ownerNav.goUp} />}
-            {owner.loading ? (
-              <ListMessage loading />
-            ) : owner.error ? (
-              <ListMessage>These documents could not be loaded. Refresh the page to try again.</ListMessage>
-            ) : ownerEmpty ? (
-              <ListMessage>{ownerNav.inSubfolder ? 'This folder is empty.' : `Nothing has been shared with you yet. Anything ${orgName ?? 'we'} share${orgName ? 's' : ''} appears here.`}</ListMessage>
-            ) : (
-              <>
-                {owner.folders.map((folder) => (
-                  <PortalDocsFolderRow
-                    key={folder.id}
-                    folder={folder}
-                    childCounts={owner.counts[childPath(ownerPath, folder.name)]}
-                    section="owner"
-                    onOpen={ownerNav.openFolder}
-                  />
-                ))}
-                {owner.files.map((file) => (
-                  <PortalDocsFileRow
-                    key={file.id}
-                    file={file}
-                    editable={false}
-                    onPreview={handlePreview}
-                    onDownload={handleDownload}
-                  />
-                ))}
-              </>
-            )}
-          </ul>
-        </Panel>
-
-        {/* The client's own section. */}
-        <Panel
-          title="Your uploads"
-          action={
+      <div className="flex min-w-0 flex-col gap-3 md:min-h-0 md:flex-1">
+        <PageHeader
+          title="Documents"
+          subtitle={layout === 'phone' ? undefined : 'Encrypted, and yours to download any time.'}
+          actions={
             <>
-              <Button variant="outline" size="sm" className="h-7 gap-1 text-xs" onClick={() => setShowNewFolder(true)}>
-                <FolderPlus size={13} aria-hidden="true" /> New folder
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-9 gap-1.5"
+                aria-label="New folder"
+                onClick={() => {
+                  goToUploads();
+                  setShowNewFolder(true);
+                }}
+              >
+                <FolderPlus size={15} aria-hidden="true" />
+                {layout !== 'phone' && 'New folder'}
               </Button>
-              <Button size="sm" className="h-7 gap-1 text-xs" onClick={handleUploadClick}>
-                <Upload size={13} aria-hidden="true" /> Upload
+              <Button size="sm" className="h-9 gap-1.5" onClick={handleUploadClick}>
+                <Upload size={15} aria-hidden="true" /> Upload
               </Button>
             </>
           }
+        />
+        <input
+          ref={fileInputRef}
+          type="file"
+          className="hidden"
+          accept={ALLOWED_TYPES.join(',')}
+          multiple
+          aria-label="Choose files to upload"
+          onChange={handleFileInputChange}
+        />
+
+        <CloudPickButtons onFiles={receiveFiles} />
+
+        <UploadPanel queue={uploadQueue} onRetry={retryUpload} onDismiss={() => setUploadQueue([])} />
+
+        <div
+          ref={explorerRef}
+          data-layout={layout}
+          className="relative min-w-0 overflow-hidden rounded-lg border border-border bg-card md:min-h-0 md:flex-1"
+          onDragEnter={handleDragEnter}
+          onDragLeave={handleDragLeave}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={handleDrop}
         >
-          <div onDragEnter={handleDragEnter} onDragLeave={handleDragLeave} onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
-            {clientNav.inSubfolder && (
-              <PortalDocsBreadcrumb pathParts={clientNav.pathParts} navigateToIndex={clientNav.navigateToIndex} homeLabel="Your uploads" />
-            )}
-
-            {visibleIds.length > 0 && (
-              <div className="flex min-w-0 flex-wrap items-center gap-2 border-b border-border px-3.5 py-1.5">
-                <Checkbox checked={allSelected} onCheckedChange={toggleSelectAll} aria-label="Select everything in this folder" />
-                <span className="text-[13px] text-muted-foreground">
-                  {selectedCount > 0 ? `${selectedCount} selected` : 'Select all'}
-                </span>
-                {selectedCount > 0 && (
-                  <div className="ml-auto flex flex-wrap gap-2">
-                    {selectedFiles.length > 0 && (
-                      <Button variant="outline" size="sm" className="h-7 gap-1 text-xs" onClick={() => setShowBulkMove(true)}>
-                        <FolderInput size={13} aria-hidden="true" /> Move
-                      </Button>
-                    )}
-                    <Button variant="outline" size="sm" className="h-7 gap-1 text-xs text-destructive" onClick={() => setShowBulkDelete(true)}>
-                      <Trash2 size={13} aria-hidden="true" /> Delete
-                    </Button>
-                    <Button variant="ghost" size="sm" className="h-7 text-xs" onClick={() => setSelectedIds(new Set())}>
-                      Clear
-                    </Button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {isDragging && !folderDropTarget && (
-              <p className="pointer-events-none flex items-center justify-center gap-2 border-b border-dashed border-ring py-5 text-sm font-medium text-foreground">
-                <Upload size={18} aria-hidden="true" /> Drop files here to upload
-              </p>
-            )}
-
-            <ul aria-label="Your uploads">
-              {clientNav.inSubfolder && <PortalDocsGoUpRow onGoUp={clientNav.goUp} />}
-              {mine.loading ? (
-                <ListMessage loading />
-              ) : mine.error ? (
-                <ListMessage>Your uploads could not be loaded. Refresh the page to try again.</ListMessage>
-              ) : mineEmpty ? (
-                <ListMessage>
-                  {clientNav.inSubfolder ? 'This folder is empty. Drag files here or use Upload.' : 'Nothing uploaded yet. Use Upload, or drag files here.'}
-                </ListMessage>
-              ) : (
+          {isDragging && !folderDropTarget && (
+            <p className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center gap-2 rounded-lg border-2 border-dashed border-ring bg-background/90 text-sm font-medium text-foreground">
+              <Upload size={18} aria-hidden="true" /> Drop to upload to {uploadsName}
+            </p>
+          )}
+          {layout === 'phone' ? (
+            list
+          ) : (
+            // Drag a divider, or focus it and use the arrow keys. The widths are kept per browser.
+            <ResizablePanelGroup direction="horizontal" autoSaveId="panes" storage={paneStorage}>
+              {showTree && (
                 <>
-                  {mine.folders.map((folder) => (
-                    <PortalDocsFolderRow
-                      key={folder.id}
-                      folder={folder}
-                      childCounts={mine.counts[childPath(clientPath, folder.name)]}
-                      section="client"
-                      onOpen={clientNav.openFolder}
-                      selected={selectedIds.has(folder.id)}
-                      isDrop={folderDropTarget === folder.name}
-                      onToggleSelect={toggleSelect}
-                      onRename={handleFolderRename}
-                      onDelete={setDeleteFolderTarget}
-                      onFolderDragOver={handleFolderDragOver}
-                      onFolderDragLeave={handleFolderDragLeave}
-                      onFolderDrop={handleFolderDrop}
-                    />
-                  ))}
-                  {mine.files.map((file) => (
-                    <PortalDocsFileRow
-                      key={file.id}
-                      file={file}
-                      editable
-                      selected={selectedIds.has(file.id)}
-                      isDragged={draggedFileId === file.id}
-                      onToggleSelect={toggleSelect}
-                      onPreview={handlePreview}
-                      onDownload={handleDownload}
-                      onRename={handleFileRename}
-                      onMove={setMoveTarget}
-                      onDelete={setDeleteTarget}
-                      onDragStart={handleFileRowDragStart}
-                      onDragEnd={handleFileRowDragEnd}
-                    />
-                  ))}
+                  <ResizablePanel id="folders" order={1} defaultSize={24} minSize={14} maxSize={45}>
+                    <div className="h-full overflow-y-auto p-2">{tree}</div>
+                  </ResizablePanel>
+                  <ResizableHandle withHandle aria-label="Resize the folders" />
                 </>
               )}
-            </ul>
-          </div>
-        </Panel>
+              <ResizablePanel id="list" order={2} defaultSize={previewing ? 32 : 76} minSize={20}>
+                {list}
+              </ResizablePanel>
+              {previewing && (
+                <>
+                  <ResizableHandle withHandle aria-label="Resize the preview" />
+                  <ResizablePanel id="preview" order={3} defaultSize={44} minSize={25}>
+                    {viewer}
+                  </ResizablePanel>
+                </>
+              )}
+            </ResizablePanelGroup>
+          )}
+        </div>
 
-        {/* Another contact's documents, shared with this one: view and download only. */}
-        {sharedDocs.length > 0 && (
-          <Panel title="Shared from another account">
-            <p className="border-b border-border px-3.5 py-2 text-xs text-muted-foreground">
-              Documents from a related account, shared with you to view and download.
-            </p>
-            <ul aria-label="Shared from another account">
-              {sharedDocs.map((file) => (
-                <PortalDocsFileRow key={file.id} file={file} editable={false} onPreview={handlePreview} onDownload={handleDownload} />
-              ))}
-            </ul>
-          </Panel>
-        )}
+        <Sheet open={folderSheetOpen} onOpenChange={setFolderSheetOpen}>
+          <SheetContent side={layout === 'phone' ? 'bottom' : 'left'} className={cn('flex flex-col gap-3 p-4', layout === 'phone' && 'max-h-[80svh]')} onCloseAutoFocus={(e) => { e.preventDefault(); placeRef.current?.focus(); }}>
+            <SheetHeader className="text-left">
+              <SheetTitle className="text-base">Folders</SheetTitle>
+              <SheetDescription className="sr-only">Choose a folder to open.</SheetDescription>
+            </SheetHeader>
+            <div className="min-h-0 flex-1 overflow-y-auto">{tree}</div>
+          </SheetContent>
+        </Sheet>
 
-        {previewDoc && (
-          <Surface padding={false} className="h-[75vh] min-h-[360px]">
-            <div id="portal-docs-preview" className="h-full">
-              <Suspense fallback={<div className="flex h-full items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-label="Loading" /></div>}>
-                <DocumentViewer
-                  docId={previewDoc.id}
-                  name={previewDoc.original_filename}
-                  fallbackMimeType={previewDoc.mime_type}
-                  onClose={() => setPreviewDoc(null)}
-                  onDownload={() => void handleDownload(previewDoc)}
-                  onLoadPreview={() => previewDocument(refOf(previewDoc))}
-                />
-              </Suspense>
-            </div>
-          </Surface>
-        )}
+        {/* On a phone the document takes the whole screen. The viewer has its own close button. */}
+        <Sheet open={previewDoc !== null && layout === 'phone'} onOpenChange={(open) => !open && closePreview()}>
+          <SheetContent side="bottom" className="h-[100dvh] gap-0 p-0 [&>button]:hidden" onCloseAutoFocus={(e) => { e.preventDefault(); previewFrom.current?.focus(); }}>
+            <SheetTitle className="sr-only">{previewDoc?.original_filename ?? 'Preview'}</SheetTitle>
+            <SheetDescription className="sr-only">Preview of the document.</SheetDescription>
+            {viewer}
+          </SheetContent>
+        </Sheet>
 
         <NewFolderDialog
           open={showNewFolder}
@@ -673,7 +861,7 @@ export default function PortalDocuments() {
         <MoveDialog
           target={moveTarget ? { id: moveTarget.id, name: moveTarget.original_filename } : null}
           allFolders={allFolders}
-          currentPath={moveTarget?.folder_path ?? clientPath}
+          currentPath={moveTarget?.folder_path ?? writePath}
           moving={moveM.isPending}
           onSubmit={handleMoveSubmit}
           onClose={() => setMoveTarget(null)}
@@ -701,7 +889,7 @@ export default function PortalDocuments() {
           open={showBulkMove}
           fileCount={selectedFiles.length}
           allFolders={allFolders}
-          currentPath={clientPath}
+          currentPath={writePath}
           moving={bulkMoveM.isPending}
           onSubmit={handleBulkMove}
           onClose={() => setShowBulkMove(false)}

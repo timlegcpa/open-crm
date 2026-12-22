@@ -18,6 +18,7 @@
  * pointing at it?" cannot be answered safely at delete time. A row delete strands the
  * object, which is the accepted state: the orphan report lists it and clearing is manual.
  */
+import type { ScanFlags } from '../../../supabase/functions/_shared/document-scan';
 import { z } from 'zod';
 import { getSupabase } from '@/lib/supabase';
 import { fetchAllPaged, PAGE_SIZE, type PageResult } from '@/lib/pagedFetch';
@@ -45,6 +46,8 @@ export const documentKeys = {
   /** All contacts when `contactId` is omitted. */
   unreviewedCount: (contactId?: string) => ['client-documents', 'unreviewed', 'count', contactId ?? 'all'] as const,
   unreviewedDetailed: () => ['client-documents', 'unreviewed', 'detailed'] as const,
+  /** What the virus scan says about one contact's documents (the owner's alone). */
+  scans: (contactId: string) => ['client-documents', 'scans', contactId] as const,
   holders: () => ['client-documents', 'holders'] as const,
 };
 
@@ -126,6 +129,22 @@ export async function listDocumentsAtPath(contactId: string, folderPath: string,
   const rows = await readAll<ClientDocument>('client_documents', DOC_COLUMNS, (q) =>
     q.eq('contact_id', contactId).eq('folder_path', folderPath).eq('held_by', heldBy));
   return sortDocumentsByName(rows);
+}
+
+/** What the owner is shown about a document's virus scan. A document with nothing to say has none. */
+export interface DocumentScan extends ScanFlags {
+  locked: boolean;
+  /** Null on a file that is locked because it was made from a locked one. */
+  virus_name: string | null;
+  /** Scanning is set up and this file has not been scanned. */
+  waiting: boolean;
+}
+
+/** By document id. The server refuses anybody but the owner. */
+export async function listDocumentScans(contactId: string): Promise<Record<string, DocumentScan>> {
+  const { data, error } = await getSupabase().rpc('contact_document_scans', { p_contact_id: contactId });
+  if (error) throw error;
+  return data as Record<string, DocumentScan>;
 }
 
 /** One document, or null when it is gone or not the caller's to read. */
@@ -460,6 +479,8 @@ export interface UploadInput {
   /** Free text, 'general' when omitted (requests pass their own category). */
   category?: string;
   description?: string;
+  /** Stops the upload, or keeps it from starting. */
+  signal?: AbortSignal;
 }
 
 /** Upload one file. The server checks its bytes against its type, encrypts it and files the row. */
@@ -471,7 +492,7 @@ export async function uploadDocument(input: UploadInput): Promise<{ id: string; 
   form.append('held_by', input.heldBy);
   form.append('category', input.category ?? 'general');
   if (input.description) form.append('description', input.description);
-  return invokeEdge('encrypt-document', form, { parse: (d) => uploadAnswer.parse(d) });
+  return invokeEdge('encrypt-document', form, { parse: (d) => uploadAnswer.parse(d), signal: input.signal });
 }
 
 export type FetchedDocument = { kind: 'bytes'; blob: Blob } | { kind: 'redirect'; url: string };
@@ -489,24 +510,24 @@ export async function fetchDocument(doc: DocumentRef, purpose: 'preview' | 'down
   throw new Error('The server sent the file in a form this page cannot read. Try again.');
 }
 
+/** A document's bytes, for saving. A plaintext document's signed link is fetched here. */
+export async function documentBlob(doc: DocumentRef): Promise<Blob> {
+  const got = await fetchDocument(doc, 'download');
+  if (got.kind === 'bytes') return got.blob;
+  const res = await fetch(got.url);
+  // An expired link answers 403 with an error page; never save that as the document.
+  if (!res.ok) throw new Error('The download failed. Try again.');
+  return new Blob([await res.arrayBuffer()], { type: doc.mimeType });
+}
+
 /**
- * Save a document to the device. Every download comes through here, and the saved name
- * always carries the extension of the STORED type (savedFileName), never the uploader's:
+ * Save a document to the device. A single download comes through here (a request's zip
+ * uses the same two helpers), and the saved name always carries the extension of the STORED type (savedFileName), never the uploader's:
  * the bytes were checked against the type, not the name. A plaintext document's signed
  * link is fetched here rather than opened, so it too is saved under that name.
  */
 export async function downloadDocument(doc: DocumentRef): Promise<void> {
-  const got = await fetchDocument(doc, 'download');
-  let blob: Blob;
-  if (got.kind === 'bytes') {
-    blob = got.blob;
-  } else {
-    const res = await fetch(got.url);
-    // An expired link answers 403 with an error page; never save that as the document.
-    if (!res.ok) throw new Error('The download failed. Try again.');
-    blob = new Blob([await res.arrayBuffer()], { type: doc.mimeType });
-  }
-  downloadBlob(blob, savedFileName(doc.filename, doc.mimeType));
+  downloadBlob(await documentBlob(doc), savedFileName(doc.filename, doc.mimeType));
 }
 
 export interface PreviewSource {

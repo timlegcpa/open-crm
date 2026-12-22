@@ -680,7 +680,7 @@ describe('retention', () => {
 
 describe('who may execute the e-sign functions', () => {
   const SIGS = [
-    'esign_insert_document_with_pages(uuid,uuid,text,text,bigint,integer)',
+    'esign_insert_document_with_pages(uuid,uuid,text,text,bigint,integer,uuid)',
     'esign_set_signer_fields(uuid,uuid,jsonb)',
     'esign_apply_page_reorder(uuid,jsonb,jsonb,uuid[])',
     'esign_delete_draft_document(uuid,uuid,jsonb,uuid[])',

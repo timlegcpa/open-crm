@@ -14,7 +14,7 @@ import {
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { links } from '@/features/links';
-import { portalTabs } from '@/features/registry';
+import { isBoundedPage, portalRoutes, portalTabs } from '@/features/registry';
 import type { PortalTab, ShellProps } from '@/features/types';
 import { useAuth } from '@/lib/auth';
 import { cn } from '@/lib/utils';
@@ -23,6 +23,9 @@ import { hiddenPortalPaths, isHiddenPortalPath, readSidebarConfig } from './lib/
 import { useInactivityTimeout } from './components/useInactivityTimeout';
 import { usePortalMeta } from './components/usePortalMeta';
 import { ViewAsClientBanner, useExitViewAsClient } from './components/ViewAsClientBanner';
+
+/** As mounted by PortalApp, to read the handle of the page on screen. */
+const PORTAL_TREE = [{ path: '/portal', children: portalRoutes }];
 
 /** Tabs across a phone, besides the last slot, which always opens the "More" sheet. */
 const PHONE_TAB_SLOTS = 3;
@@ -60,6 +63,10 @@ export function PortalLayout({ orgName, email, onSignOut }: ShellProps) {
   );
   const tabs = useMemo(() => portalTabs.filter((tab) => !isHiddenPortalPath(tab.path, hidden)), [hidden]);
 
+  // A page that lays out its own scrolling (BOUNDED_PAGE) fills the window from `md` up.
+  const bounded = isBoundedPage(location.pathname, PORTAL_TREE);
+  const measure = bounded ? 'max-w-5xl md:max-w-none' : 'max-w-5xl';
+
   // Nothing renders until the switches are known, so a hidden page never flashes.
   if (contact.isPending) {
     return (
@@ -78,18 +85,24 @@ export function PortalLayout({ orgName, email, onSignOut }: ShellProps) {
   // One TooltipProvider for every portal page, as the owner shell has (OwnerApp).
   return (
     <TooltipProvider delayDuration={300}>
-      <div className="flex min-h-svh flex-col bg-background text-foreground">
+      <div className={cn('flex min-h-svh flex-col bg-background text-foreground', bounded && 'md:h-svh')}>
         {viewing && <ViewAsClientBanner />}
-        <header data-portal-chrome className="border-b border-border bg-background">
-          <div className="mx-auto flex h-14 w-full max-w-5xl items-center gap-3 px-4">
+        <header data-portal-chrome className="shrink-0 border-b border-border bg-background">
+          <div className={cn('mx-auto flex h-14 w-full items-center gap-3 px-4', measure)}>
             <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{orgName ?? ''}</span>
             <AccountMenu email={email} onSignOut={signOut} />
           </div>
         </header>
-        <div className="mx-auto flex w-full min-w-0 max-w-5xl flex-1">
+        <div className={cn('mx-auto flex w-full min-w-0 flex-1', measure, bounded && 'md:min-h-0')}>
           {tabs.length > 1 && <SectionRail tabs={tabs} />}
           {/* Bottom padding on a phone clears the fixed tab bar. */}
-          <main className="w-full min-w-0 flex-1 overflow-x-clip px-4 pb-24 pt-4 text-[14px] md:pb-8">
+          <main
+            className={cn(
+              'w-full min-w-0 flex-1 overflow-x-clip px-4 pb-24 pt-4 text-[14px]',
+              // A very short window scrolls the page rather than squash it to nothing.
+              bounded ? 'md:flex md:min-h-0 md:flex-col md:overflow-y-auto md:pb-4 md:[&>*]:min-h-[22rem]' : 'md:pb-8',
+            )}
+          >
             <Suspense fallback={<p className="text-[13px] text-muted-foreground">Loading...</p>}>
               <Outlet />
             </Suspense>

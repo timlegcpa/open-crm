@@ -7,7 +7,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import * as pdfLib from 'pdf-lib';
 import { createUploadDocumentHandler, type UploadDocumentDeps } from '../../../supabase/functions/esign-upload-document/handler';
 import { CREDENTIALS, describeEdgeContract, edgeRequest, fakeOwnerAuth, OWNER_ID } from './contract';
-import { createWorld, makePdf, ORIGINS, pdfTools, type World } from './esign-world';
+import { createWorld, makePdf, ORIGINS, pdfTools, seedContact, type World } from './esign-world';
 
 let w: World;
 
@@ -79,6 +79,23 @@ describe('esign-upload-document', () => {
     const b = await second.json();
     expect(b.document.order).toBe(1);
     expect(b.pages.map((p: { order: number }) => p.order)).toEqual([2]);
+  });
+
+  it('remembers the stored document it is a copy of, so a virus found there later locks the envelope', async () => {
+    const env = await draft();
+    const id = randomUUID();
+    await w.q(`INSERT INTO public.client_documents (id, contact_id, filename, original_filename, storage_path, file_size, mime_type)
+      VALUES ($1, $2, 'a.pdf', 'a.pdf', $3, 1, 'application/pdf')`, [id, await seedContact(w, {}), `stored/${id}.pdf`]);
+    const body = form(env, await makePdf(1));
+    body.append('document_id', id);
+    expect((await upload(body)).status).toBe(200);
+    const locked = async () => (await w.q<{ r: boolean }>(`SELECT public.document_object_locked('esign-working', $1) AS r`, [`${env}/source.pdf`]))[0].r;
+    expect(await locked()).toBe(false);
+    await w.q(`INSERT INTO public.document_scans (storage_path, virus_name) VALUES ($1, 'Test.Virus-1')`, [`stored/${id}.pdf`]);
+    expect(await locked()).toBe(true);
+    const odd = form(env, await makePdf(1));
+    odd.append('document_id', 'x');
+    expect((await upload(odd)).status).toBe(400);
   });
 
   it('refuses a non-PDF, a disguised file and an unreadable PDF before storing anything', async () => {

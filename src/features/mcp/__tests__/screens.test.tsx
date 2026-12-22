@@ -12,7 +12,8 @@ const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock('sonner', () => ({ toast }));
 
 import { functionsHttpError } from '@/__tests__/fakeSupabase';
-import { CONSENT_VERSION, ConnectorSettings, ConnectPage } from '../pages';
+import { TOOLS } from '../../../../supabase/functions/mcp-crm/tools';
+import { CAN, CANNOT, CONSENT_VERSION, ConnectorSettings, ConnectPage } from '../pages';
 import { connectorUrl, safeRedirect } from '../api';
 
 const REQUEST = { request_id: 'req-1', client_name: 'Example assistant', redirect_uri: 'https://claude.ai/api/mcp/auth_callback', scope: 'mcp:crm' };
@@ -51,16 +52,11 @@ function consentAnswers(decision: { data: unknown; error: unknown } = { data: { 
 }
 
 describe('ConnectPage', () => {
-  it('names every power the connector holds before Approve, including the board and request follow-up', async () => {
+  it('shows every line of what the connector can and cannot do before Approve', async () => {
     consentAnswers();
     renderAt('/connect?request=req-1', <ConnectPage />);
     await screen.findByRole('heading', { level: 1, name: 'Connect an assistant' });
-    for (const power of [
-      'Move a contact to another pipeline stage',
-      'Read, add, edit, move and note cards on your work board',
-      'Draft requests, and send, remind, accept the answers on or close a request you confirm',
-      'See every open request, and pause or resume its reminders',
-    ]) expect(screen.getByText(power)).toBeInTheDocument();
+    for (const power of [...CAN, ...CANNOT]) expect(screen.getByText(power)).toBeInTheDocument();
   });
 
   it('says so when the link has no request, calling nothing', async () => {
@@ -208,5 +204,39 @@ describe('safeRedirect', () => {
     for (const bad of ['javascript:alert(1)', 'http://claude.ai/cb', 'data:text/html,x', '/relative', 'nope']) {
       expect([bad, safeRedirect(bad)]).toEqual([bad, false]);
     }
+  });
+});
+
+describe('the consent wording', () => {
+  // Each line of CAN, by words found in no other line, with the tools it answers for. A new
+  // tool belongs to a line that says what it does; a new kind of power is a new line and a
+  // new CONSENT_VERSION.
+  const SAYS: Record<string, string[]> = {
+    'Search and read whole contact records': ['search_contacts', 'get_contact'],
+    'Add contacts and businesses': ['create_contact', 'update_contact', 'correct_contact_email', 'add_business'],
+    'Delete a contact and their record': ['delete_contact'],
+    'another pipeline stage': ['set_contact_status'],
+    'Log call notes': ['log_call_note', 'update_note', 'delete_note'],
+    'Record proposed quotes': ['upsert_quote', 'accept_quote', 'delete_quote'],
+    'bank account numbers included': ['read_request_answers', 'list_documents', 'read_document_text'],
+    'Upload files to a contact': ['upload_document', 'delete_document', 'delete_folder'],
+    'Move and rename': ['move_document', 'create_folder', 'move_folder'],
+    'work board': [
+      'list_board', 'create_work_item', 'update_work_item', 'move_work_item', 'add_work_item_note', 'archive_board_card',
+      'list_card_issues', 'create_card_issue', 'update_card_issue', 'delete_card_issue',
+    ],
+    'Draft requests': [
+      'create_request', 'update_request', 'list_requests', 'send_request', 'remind_request', 'add_to_request', 'accept_request', 'close_request', 'delete_request',
+    ],
+    'See every open request': ['list_open_requests', 'set_request_reminders', 'download_request_package'],
+    'by putting it in an envelope': ['list_esign_envelopes', 'get_esign_envelope', 'list_esign_templates', 'view_esign_page'],
+    'Draft envelopes': ['create_esign_draft', 'place_esign_boxes', 'send_esign_envelope', 'resend_esign_invite', 'void_esign_envelope', 'delete_esign_draft'],
+    'Fax a contact': ['list_faxes', 'preview_fax', 'send_fax'],
+    'Email one contact': ['preview_client_email', 'send_client_email'],
+  };
+
+  it('answers for every tool the connector has, each by one line', () => {
+    expect(Object.values(SAYS).flat().sort()).toEqual(TOOLS.map((t) => t.name).sort());
+    for (const words of Object.keys(SAYS)) expect([words, CAN.filter((line) => line.includes(words)).length]).toEqual([words, 1]);
   });
 });

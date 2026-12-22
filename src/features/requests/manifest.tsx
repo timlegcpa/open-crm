@@ -7,6 +7,7 @@ import type { FeatureManifest } from '@/features/types';
 const RequestsPage = lazyNamed(() => import('./pages'), 'RequestsPage');
 const NewRequestPage = lazyNamed(() => import('./pages'), 'NewRequestPage');
 const RequestPage = lazyNamed(() => import('./pages'), 'RequestPage');
+const RequestDownloadPage = lazyNamed(() => import('./components/RequestDownloadPage'), 'RequestDownloadPage');
 const RequestsTab = lazyNamed(() => import('./pages'), 'RequestsTab');
 const NewRequestAction = lazyNamed(() => import('./pages'), 'NewRequestAction');
 const OwnerAwaitingBadge = lazyNamed(() => import('./badges'), 'OwnerAwaitingBadge');
@@ -25,6 +26,7 @@ export const manifest: FeatureManifest = {
   ownerRoutes: [
     { path: 'requests/new', element: <NewRequestPage /> },
     { path: 'requests/:id', element: <RequestPage /> },
+    { path: 'requests/:id/download', element: <RequestDownloadPage /> },
   ],
   // Choose the contact, then the builder opens for them.
   newMenu: [{ key: 'request', label: 'Request', icon: Inbox, order: 30, Dialog: NewRequestDialog }],

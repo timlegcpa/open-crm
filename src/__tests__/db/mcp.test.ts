@@ -199,8 +199,10 @@ const SERVER_FUNCTIONS = [
   'mcp_list_requests(uuid,integer,uuid,text,text)',
   'mcp_request_keys_active(jsonb)',
   'mcp_request_audit(uuid,text,jsonb,text,text)',
-  'mcp_create_request(uuid,text,text,jsonb,uuid,text,text)',
-  'mcp_update_request(uuid,uuid,integer,text,text,jsonb,uuid,text,text)',
+  'mcp_create_request(uuid,text,text,jsonb,uuid,text,text,text)',
+  'mcp_update_request(uuid,uuid,integer,text,text,jsonb,uuid,text,text,text)',
+  'mcp_add_request_items(uuid,uuid,text,integer,jsonb,uuid,text,text)',
+  'mcp_request_package(uuid,uuid,uuid,text,text)',
   'mcp_delete_request(uuid,uuid,integer,uuid,text,text)',
   'mcp_claim_reminder(uuid,uuid)',
   'mcp_release_reminder(uuid,timestamp with time zone,timestamp with time zone)',
@@ -223,6 +225,45 @@ const SERVER_FUNCTIONS = [
   'mcp_read_request_answers(uuid,uuid,uuid,text,text)',
   'mcp_list_documents(uuid,integer,uuid,text,text)',
   'mcp_read_document(uuid,uuid,text,text)',
+  // 0018_mcp_documents: the connector's document and folder tools.
+  'mcp_folder_levels_ensure(uuid,text,text)',
+  'mcp_upload_cap_reached()',
+  'mcp_upload_check(uuid,text,uuid,text,text)',
+  'mcp_file_document(uuid,text,text,text,text,bigint,text,text,uuid,text,text)',
+  'mcp_move_document(uuid,uuid,text,text,uuid,text,text)',
+  'mcp_delete_document(uuid,uuid,uuid,text,text)',
+  'mcp_create_folder(uuid,text,text,uuid,text,text)',
+  'mcp_move_folder(uuid,text,text,text,text,uuid,text,text)',
+  'mcp_delete_folder(uuid,text,text,uuid,text,text)',
+  // 0020_mcp_esign (behaviour in mcpEsign.test.ts).
+  'mcp_esign_snapshot(uuid,uuid)',
+  'mcp_list_esign_envelopes(uuid,integer,uuid,text,text)',
+  'mcp_list_esign_templates(uuid,text,text)',
+  'mcp_get_esign_envelope(uuid,uuid,uuid,text,text)',
+  'mcp_view_esign_page(uuid,uuid,integer,uuid,text,text)',
+  'mcp_prepare_esign_draft(uuid,uuid,uuid,text,text)',
+  'mcp_esign_draft_lock(uuid,uuid,integer)',
+  'mcp_place_esign_boxes(uuid,uuid,integer,jsonb,uuid,text,text)',
+  'mcp_delete_esign_draft(uuid,uuid,integer,uuid,text,text)',
+  'mcp_claim_esign_resend(uuid,uuid,uuid)',
+  'mcp_release_esign_resend(uuid,timestamp with time zone,timestamp with time zone)',
+  // 0023_board_issues.
+  'mcp_lock_open_card(uuid)',
+  'mcp_list_card_issues(uuid,uuid,text,text)',
+  'mcp_create_card_issue(uuid,text,text,text,date,text,uuid,text,text)',
+  'mcp_update_card_issue(uuid,jsonb,uuid,text,text)',
+  'mcp_delete_card_issue(uuid,uuid,uuid,text,text)',
+  'mcp_set_work_item_archived(uuid,boolean,uuid,text,text)',
+  // 0024_mcp_delete_contact.
+  'mcp_delete_contact_check(uuid,text,uuid,uuid,text,text)',
+  // 0021_faxes.
+  'mcp_list_faxes(integer,uuid,text,text)',
+  'mcp_preview_fax(uuid,uuid,text,uuid,text,text)',
+  // 0022_client_emails.
+  'mcp_preview_client_email(uuid,text,text,uuid,uuid,text,text)',
+  'mcp_client_email(uuid,uuid)',
+  'mcp_claim_client_email(uuid,uuid,text,uuid,text,text)',
+  'mcp_settle_client_email(uuid,text)',
 ];
 const OWNER_FUNCTIONS = ['mcp_list_grants()', 'mcp_revoke_grant(uuid)'];
 
@@ -1215,7 +1256,7 @@ describe('mcp_create_request and mcp_update_request', () => {
       { kind: 'question', label: 'Account number', sort_order: 1, sensitive: true, status: 'pending' },
       { kind: 'todo', label: 'Book a call', sort_order: 2, sensitive: false, status: 'pending' },
     ]);
-    expect(out.rows).toEqual([{ user_id: OWNER_ID, ip_address: '203.0.113.7', details: { source: 'mcp', contact_id: contactA, list_id: out.created.id, item_count: 3, sensitive_item_count: 1 } }]);
+    expect(out.rows).toEqual([{ user_id: OWNER_ID, ip_address: '203.0.113.7', details: { source: 'mcp', contact_id: contactA, list_id: out.created.id, item_count: 3, recipient: 'contact', sensitive_item_count: 1 } }]);
     expect(out.seen).toBe(0);
   });
 
@@ -1224,7 +1265,7 @@ describe('mcp_create_request and mcp_update_request', () => {
       err: await attempt(tx, () => create(tx, [{ ...ITEMS[0], sensitive: true }])),
       lists: (await tx.query(`SELECT 1 FROM public.needs_lists WHERE contact_id = $1`, [contactA])).rows.length,
     }));
-    expect(out.err).toMatch(/needs_items_sensitive_question_only/);
+    expect(out.err).toMatch(/needs_items_sensitive_kinds/);
     expect(out.lists).toBe(0);
   });
 
@@ -1556,7 +1597,7 @@ describe('mcp_claim_reminder and mcp_release_reminder', () => {
       const settings = { enabled: true, interval_days: 7, max_reminders: 3 };
       const due = (row: Row) => {
         const now = new Date(new Date(row.sent_at).getTime() + 8 * 24 * 60 * 60 * 1000);
-        return isReminderDue({ ...row, id, contact_id: contactA, title: 'Chase', intro_message: null, content_version: 0 }, settings, now);
+        return isReminderDue({ ...row, id, contact_id: contactA, title: 'Chase', intro_message: null, content_version: 0, recipient: 'contact', items_added_at: null }, settings, now);
       };
       const before = await rowOf(tx, id);
       // 1. The connector claims the day.
@@ -2175,7 +2216,7 @@ describe('the consent version', () => {
       const listed = await call<Array<{ id: string }>>(tx, 'mcp_list_grants');
       return { ...result, listed: listed.map((g) => g.id), fresh, old };
     });
-    expect(out.current).toBe(3);
+    expect(out.current).toBe(4);
     expect(out.freshVersion).toBe(out.current);
     expect(out.freshAuth).toMatchObject({ grant_id: out.fresh });
     expect(out.oldAuth).toBeNull();
@@ -2564,7 +2605,10 @@ describe('mcp_read_request_answers, mcp_list_documents and mcp_read_document', (
     expect(out.one.truncated).toBe(true);
     // A limit below 1 is clamped to 1, never "everything".
     expect(out.clamped.count).toBe(1);
-    expect(Object.keys(out.one.documents[0]).sort()).toEqual(['category', 'created_at', 'file_size', 'filename', 'folder_path', 'held_by', 'id', 'mime_type', 'reviewed']);
+    expect(Object.keys(out.one.documents[0]).sort()).toEqual([
+      'active_content_flags', 'category', 'created_at', 'file_size', 'filename', 'folder_path', 'held_by', 'id', 'injection_flags', 'injection_risk',
+      'locked', 'mime_type', 'reviewed',
+    ]);
     expect(out.missing).toBeNull();
     expect(out.rows.map((r) => r.details)).toEqual([
       { source: 'mcp', contact_id: contactB, returned: 1 }, { source: 'mcp', contact_id: contactB, returned: 1 },
@@ -2586,6 +2630,7 @@ describe('mcp_read_request_answers, mcp_list_documents and mcp_read_document', (
     expect(out.ok).toEqual({
       outcome: 'ok', document_id: out.text, contact_id: contactB, filename: 'notes.txt', mime_type: 'text/plain',
       storage_path: `${contactB}/notes.txt.enc`, encryption_status: 'encrypted', encryption_iv: 'aXYtMDEyMzQ1Njc4',
+      injection_risk: 'none', injection_flags: [], active_content_flags: [],
     });
     expect(out.refused).toEqual({ outcome: 'not_text', mime_type: 'application/pdf' });
     expect(out.missing).toEqual({ outcome: 'not_found' });

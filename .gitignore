@@ -8,3 +8,9 @@ coverage/
 supabase/.temp/
 supabase/.branches/
 supabase/functions/.env
+
+# A developer's own agent settings
+/.agents/
+/.codex/
+/.grok/
+/.pi/

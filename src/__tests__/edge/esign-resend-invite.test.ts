@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { sha256Hex } from '../../../supabase/functions/_shared/crypto';
 import { createResendInviteHandler, type ResendInviteDeps } from '../../../supabase/functions/esign-resend-invite/handler';
 import { CREDENTIALS, describeEdgeContract, edgeRequest, fakeOwnerAuth, throwInternal } from './contract';
-import { createWorld, leaveSignerPending, ORIGINS, seedSentEnvelope, SITE_URL, type World } from './esign-world';
+import { createWorld, leaveSignerPending, ORIGINS, seedContact, seedSentEnvelope, SITE_URL, type World } from './esign-world';
 
 let w: World;
 const NOW = new Date('2030-01-10T12:00:00Z');

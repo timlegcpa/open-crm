@@ -346,7 +346,7 @@ describe('items change only while their list is a draft', () => {
     expect(await errorOf(db, asServer, `UPDATE public.needs_items SET answer_ciphertext = '\\x01' WHERE id = $1`, [questionItem]))
       .toMatch(/needs_items_answer_channel/);
     expect(await errorOf(db, asServer, `UPDATE public.needs_items SET sensitive = true WHERE id = $1`, [todoItem]))
-      .toMatch(/needs_items_sensitive_question_only/);
+      .toMatch(/needs_items_sensitive_kinds/);
   });
 });
 

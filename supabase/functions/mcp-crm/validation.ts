@@ -135,7 +135,7 @@ export function optionalId(v: unknown, isId: (v: unknown) => v is string): { id:
  * is neither composable nor sendable here until someone decides it can be read back to a
  * person meaningfully (a test holds the table's kinds inside the sendable set).
  */
-export const REQUEST_ITEM_KINDS = ['document', 'question', 'todo', 'info'] as const;
+export const REQUEST_ITEM_KINDS = ['document', 'question', 'todo', 'info', 'bank'] as const;
 export const MCP_SENDABLE_KINDS: readonly string[] = REQUEST_ITEM_KINDS;
 
 export const MAX_REQUEST_ITEMS = 40;
@@ -196,11 +196,12 @@ export function parseRequestItems(
     }
     const tag = it.tag ?? 'general';
     if (typeof tag !== 'string' || !keys.tags.includes(tag)) return { error: `${n} tag must be one of: ${keys.tags.join(', ')}.` };
-    const sensitive = it.sensitive === true;
+    // Bank details are always stored encrypted, whether or not the caller says so.
+    const sensitive = it.sensitive === true || kind === 'bank';
     // The table refuses this too; refusing here names the item instead of failing the batch.
-    if (sensitive && kind !== 'question') {
+    if (sensitive && kind !== 'question' && kind !== 'bank') {
       return {
-        error: `${n} cannot be sensitive with kind '${kind}'. Only a question can be sensitive: it means the client's typed answer is stored encrypted. An uploaded file is encrypted already.`,
+        error: `${n} cannot be sensitive with kind '${kind}'. Only a question or bank details can be sensitive: it means the client's typed answer is stored encrypted. An uploaded file is encrypted already.`,
       };
     }
     items.push({ kind, label, description, required: it.required !== false, sensitive, category, tag, sort_order: i });
@@ -254,4 +255,38 @@ export function parseCardTitle(v: unknown): { title: string } | { error: string 
   if (!title) return { error: 'title is required.' };
   if (title.length > WORK_ITEM_TITLE_MAX) return { error: `title must be ${WORK_ITEM_TITLE_MAX} characters or fewer.` };
   return { title };
+}
+
+/** work_item_issues.status and its notes' bound (0023). */
+export const ISSUE_STATUSES = ['todo', 'in_progress', 'done', 'canceled'] as const;
+export const ISSUE_NOTES_MAX = 4000;
+
+/**
+ * An issue's status, priority, due date and notes, each only when PRESENT in the call: an
+ * absent key leaves the field alone, and an explicit null clears the due date or the notes.
+ */
+export function parseIssueFields(
+  args: Record<string, unknown>,
+): { patch: { status?: string; priority?: string; due_date?: string | null; notes?: string | null } } | { error: string } {
+  const patch: { status?: string; priority?: string; due_date?: string | null; notes?: string | null } = {};
+  if (args.status !== undefined) {
+    if (!(ISSUE_STATUSES as readonly unknown[]).includes(args.status)) return { error: `status must be one of: ${ISSUE_STATUSES.join(', ')}.` };
+    patch.status = args.status as string;
+  }
+  if (args.priority !== undefined) {
+    if (!(CARD_PRIORITIES as readonly unknown[]).includes(args.priority)) return { error: `priority must be one of: ${CARD_PRIORITIES.join(', ')}.` };
+    patch.priority = args.priority as string;
+  }
+  if (args.due_date !== undefined) {
+    const d = parseBoardDate(args.due_date);
+    if ('error' in d) return d;
+    patch.due_date = d.date;
+  }
+  if (args.notes !== undefined) {
+    if (args.notes !== null && typeof args.notes !== 'string') return { error: 'notes must be text, or null to clear them.' };
+    const notes = typeof args.notes === 'string' ? args.notes.trim() : '';
+    if (notes.length > ISSUE_NOTES_MAX) return { error: `notes must be ${ISSUE_NOTES_MAX} characters or fewer.` };
+    patch.notes = notes || null;
+  }
+  return { patch };
 }

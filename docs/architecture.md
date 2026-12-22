@@ -26,7 +26,7 @@ Each domain is a folder, `src/features/<domain>/`, with a `manifest.tsx` that ex
   consent page);
 - workspace routes, workspace tabs, bottom-bar counts and New-menu entries (see below);
 - portal tabs, routes, home cards and profile sections, and the portal frame;
-- public routes (no session: `/sign`, `/invite`, `/start`, `/unsubscribe`, `/esign/verify`,
+- public routes (no session: `/sign`, `/invite`, `/start`, `/unsubscribe`, `/download`, `/esign/verify`,
   the password pages);
 - contact record tabs (with a waiting-count badge), header actions, right-bar panels and
   activity cards;
@@ -137,6 +137,30 @@ the outbox of a live install. A send answers `sent`, `failed` (the provider refu
 retry) or `unknown` (no answer; it may have been accepted, so it is never retried with a new
 idempotency key).
 
+## The fax provider
+
+`_shared/sinch-fax.ts` is the only code that talks to Sinch, and it is absent unless its four
+variables are set. `_shared/fax-send.ts` sends one stored PDF for both the CRM (`crm-fax`) and the
+AI connector: the row in `faxes` is claimed first, Sinch is asked once, and no answer is `unknown`,
+which nothing resends. `fax-sync` settles what was sent, brings in what was received (encrypted
+with `DOCUMENT_ENCRYPTION_KEY`) and deletes Sinch's copy. It polls because Sinch's callbacks are
+unsigned.
+
+## The document door
+
+`_shared/document-door.ts` is the only code that opens a stored document or signs a link to one.
+It first asks `document_object_locked(bucket, path)`, which says whether the optional virus scan
+found something in that object, or in one it was made from through any number of envelopes. Both buckets' storage
+policies ask the same question for the owner's browser. `src/__tests__/documentDoor.test.ts`
+fails when any other file reads a stored object.
+
+What a scan found (`document_scans`) is kept by the object's path, not on the document's row: copies share an object, rows are
+deleted while it stays, and an object is never overwritten, so a path always holds the bytes that
+were scanned. Only the owner can read it, since a client may read their own
+documents' rows; no role the app uses can lift a lock. `document_copies` records what each envelope
+was made from and outlives it. `document-scan` is the scanner's door
+(`next`, `file`, `result`), and `scripts/scan-worker.mjs` a scanner for it.
+
 ## Background work: jobs and the job runner
 
 No migration schedules anything. Background work is a row in `public.jobs`, and one scheduled
@@ -149,7 +173,8 @@ tick runs the queue:
 2. `job-runner` claims due jobs with a lease and routes each by its kind
    (`supabase/functions/job-runner/kinds.ts`): `esign:expire_envelopes`,
    `needs:reminder_dispatch` and `portal:daily_digest` post to their functions with the cron
-   secret; `ops:maintenance` calls the server-only retention functions in SQL.
+   secret, as does `fax:sync` every five minutes; `ops:maintenance` calls the server-only
+   retention functions in SQL.
 3. Execution is at least once, so every callee is safe to run twice and treats "nothing to do"
    as success. Results (counts and ids only) are kept 30 days and shown on System, Jobs, where
    the owner can retry a failed job.
@@ -178,6 +203,15 @@ test harness:
 | `0015_mcp` | The AI connector's pipeline, work board and request follow-up tools, and a consent version, bound to each approval, that makes older connector approvals re-consent. |
 | `0016_small` | Deactivating a portal account expires the contact's pending start links in the same transaction. |
 | `0017_crm_full_access` | Notes that can be corrected and deleted (never relabelled), the database half of changing a portal sign-in email, and the AI connector's whole-record, quote-accept, note, sign-in email, answer and document tools, with the consent version moved to 3. |
+| `0018_mcp_documents` | The AI connector's document and folder tools: upload (checked against the contact's name, 50 a day), move, rename and delete, each audited in the same transaction. A stored object is never deleted. |
+| `0019_requests` | Bank details on a request (only ever encrypted), items added to a request that is out, a request to the contact's spouse or partner, and the audited read behind a request's download page. |
+| `0020_mcp_esign` | Who made an envelope (the owner or the AI connector), which stored document a connector draft came from, the hourly limit on resent links, and the audited functions behind the connector's e-sign tools. |
+| `0021_faxes` | Faxes sent and received, the claims behind one send and one filing, and what the sync settles. |
+| `0022_client_emails` | Emails to one contact prepared with an AI assistant, and one-time document links (only the token's hash is stored). |
+| `0023_board_issues` | Issues inside a board card, the owner's setting for how long a card stays in Done, and the AI connector's issue and archive tools. |
+| `0024_mcp_delete_contact` | The check around the AI connector's contact delete: the exact name, the cap of 10 in 24 hours, and the count of what goes. The delete itself is `_shared/contact-delete.ts`, shared with the owner's. |
+| `0025_connector_consent` | The consent version that covers the tools of 0018 to 0024. |
+| `0026_document_scan` | The optional virus scan: what was found in each stored object, the lock on an infected one and on what was made from it, what the scanner was handed, and the owner's two emails. |
 
 Every migration states the schema's rules in its header, and
 `src/__tests__/db/invariants.test.ts` checks the migrated catalog against them (row-level

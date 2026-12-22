@@ -12,6 +12,9 @@
 //     messages feature does not log as activity. That read is a seam: on a project
 //     without that table it answers null and the digest leaves messages out.
 // Times are UTC and say so.
+//
+// The same daily run carries the optional virus scan's emails: a locked file the owner was
+// not told about, and files waiting too long. Neither exists without a scanner.
 
 import type { AuthOutcome, OwnerPrincipal } from '../_shared/auth.ts';
 import type { EmailBlock, EmailContent } from '../_shared/email-layout.ts';
@@ -59,6 +62,8 @@ export interface DigestDeps {
   /** The app_settings override, else the owner's sign-in address; null when neither is known. */
   recipient(): Promise<string | null>;
   send(message: RenderedMessage, org: OrgIdentity): Promise<'sent' | 'failed' | 'unknown'>;
+  /** The virus scan's two emails (_shared/document-scan-alerts.ts), which this daily job also carries. */
+  scanEmails(): Promise<void>;
   now?: () => Date;
   logSink?: LogSink;
 }
@@ -163,6 +168,13 @@ export function createDigestHandler(deps: DigestDeps): (req: Request) => Promise
     body: 'none',
     logSink: deps.logSink,
     async handle({ json, log }) {
+      // Apart from the digest: neither a quiet day nor a failure here stops the other.
+      try {
+        await deps.scanEmails();
+      } catch (err) {
+        log.error('the virus scan emails could not be sent', err);
+      }
+
       const end = now();
       const since = new Date(end.getTime() - 24 * 60 * 60 * 1000).toISOString();
 

@@ -16,6 +16,8 @@
 // a caller that it exists. No storage-path check: an e-signed PDF filed to a co-signer
 // points at an object under the first signer's path.
 //
+// A locked file (a virus was found in it) is 423, whoever asks, and records nothing.
+//
 // A 'download' writes a document_download activity row; a 'preview' writes nothing. The
 // caller's address and browser are recorded only when the caller is the document's own
 // contact at its own keyboard: never the owner's, never a household recipient's, and
@@ -56,10 +58,11 @@ export interface DecryptDocumentDeps {
   limitClient(userId: string): Promise<RateLimitOutcome>;
   /** Read as the server; null when there is no such row. */
   loadDocument(id: string): Promise<StoredDocument | null>;
-  /** The object's bytes. Throws on any failure. */
+  /** The object's bytes, through the document door (423 when a virus was found in it). Throws on any failure. */
   getObject(path: string): Promise<Uint8Array>;
   /** AES-GCM open under DOCUMENT_ENCRYPTION_KEY. Throws when the bytes or IV do not authenticate. */
   decrypt(ciphertext: Uint8Array, iv: string): Promise<Uint8Array>;
+  /** Through the same door. */
   signedUrl(path: string, seconds: number): Promise<string>;
   recordActivity(activity: DownloadActivity): Promise<void>;
   logSink?: LogSink;
@@ -93,6 +96,20 @@ export function createDecryptDocumentHandler(deps: DecryptDocumentDeps): (req: R
         if (!allowed) throw NOT_FOUND();
       }
 
+      // Opened first: a file that is locked or cannot be read was not downloaded.
+      let answer: Response;
+      if (doc.encryption_status === 'none') {
+        const url = await deps.signedUrl(doc.storage_path, SIGNED_URL_SECONDS);
+        answer = json(200, { signed_url: url, filename: doc.original_filename, mime_type: doc.mime_type, mode: 'redirect' });
+      } else {
+        if (!doc.encryption_iv) throw new Error('encrypted row without an IV');
+        const plaintext = await deps.decrypt(await deps.getObject(doc.storage_path), doc.encryption_iv);
+        answer = new Response(plaintext as Uint8Array<ArrayBuffer>, {
+          status: 200,
+          headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(plaintext.byteLength) },
+        });
+      }
+
       if (purpose === 'download') {
         const self = principal.kind === 'client' && !principal.impersonating && principal.contactId === doc.contact_id;
         const actsAsClient = principal.kind === 'client' && !principal.impersonating;
@@ -108,18 +125,7 @@ export function createDecryptDocumentHandler(deps: DecryptDocumentDeps): (req: R
           log.error('activity row failed', err);
         }
       }
-
-      if (doc.encryption_status === 'none') {
-        const url = await deps.signedUrl(doc.storage_path, SIGNED_URL_SECONDS);
-        return json(200, { signed_url: url, filename: doc.original_filename, mime_type: doc.mime_type, mode: 'redirect' });
-      }
-      if (!doc.encryption_iv) throw new Error('encrypted row without an IV');
-
-      const plaintext = await deps.decrypt(await deps.getObject(doc.storage_path), doc.encryption_iv);
-      return new Response(plaintext as Uint8Array<ArrayBuffer>, {
-        status: 200,
-        headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(plaintext.byteLength) },
-      });
+      return answer;
     },
   });
 }

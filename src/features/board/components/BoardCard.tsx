@@ -15,6 +15,7 @@ import { formatDateShort } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type { BoardStage, BoardStageKey, WorkItem, WorkItemPatch, WorkItemType } from '../api';
 import { cardContactName, cardDescription, latestNote, type BoardColumn, type BoardHistoryEvent } from '../board';
+import { progressLabel, type IssueProgress } from '../lib/issues';
 import { stageTone } from '../stageTone';
 import { BoardHistoryList } from './BoardHistoryList';
 import { WorkItemChips } from './WorkItemChips';
@@ -65,11 +66,14 @@ export function BoardCardFace({
   events,
   types,
   today,
+  progress,
   menu,
   meta,
   chips,
 }: {
   item: WorkItem;
+  /** How far along the card's issues are; null draws nothing (none, or not read). */
+  progress: IssueProgress | null;
   events: readonly BoardHistoryEvent[];
   types: ReadonlyMap<string, WorkItemType>;
   today: string;
@@ -88,6 +92,17 @@ export function BoardCardFace({
       </div>
       {contact && <div className="truncate text-[12.5px] text-foreground">{contact}</div>}
       {chips ?? <WorkItemChips item={item} types={types} today={today} />}
+      {progress && (
+        <div className="flex items-center gap-2 text-[11.5px] tabular-nums text-muted-foreground" title={progressLabel(progress)}>
+          <span className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
+            <span className="block h-full rounded-full bg-success" style={{ width: `${progress.percent}%` }} />
+          </span>
+          <span aria-hidden="true">
+            {progress.done}/{progress.total}
+          </span>
+          <span className="sr-only">{progressLabel(progress)}</span>
+        </div>
+      )}
       <div className="mt-[3px] flex min-w-0 items-center justify-between gap-2">
         <LastNote events={events} />
         {meta ?? <span className="shrink-0 whitespace-nowrap text-[11.5px] tabular-nums text-muted-foreground">{cardMetaLabel(item, events)}</span>}
@@ -99,11 +114,12 @@ export function BoardCardFace({
 export function BoardCard({
   item,
   events,
+  progress,
   stages,
   columns,
   types,
   today,
-  onOpenHistory,
+  onOpen,
   onMove,
   onChange,
   onArchive,
@@ -111,11 +127,12 @@ export function BoardCard({
 }: {
   item: WorkItem;
   events: readonly BoardHistoryEvent[];
+  progress: IssueProgress | null;
   stages: ReadonlyMap<string, BoardStage>;
   columns: readonly BoardColumn[];
   types: ReadonlyMap<string, WorkItemType>;
   today: string;
-  onOpenHistory: () => void;
+  onOpen: () => void;
   onMove: (to: BoardStageKey) => void;
   onChange: (patch: WorkItemPatch) => void;
   /** The keep path. */
@@ -131,7 +148,7 @@ export function BoardCard({
   const otherColumns = columns.filter((c) => c.stage !== item.stage);
 
   // A card with no history opens no preview (an empty one reads as something broken); the
-  // click still opens the history dialog, where the first note gets written.
+  // click still opens the card's panel, where the first note gets written.
   const hasHistory = events.length > 0;
   const clearTimer = () => {
     if (previewTimer.current) window.clearTimeout(previewTimer.current);
@@ -213,7 +230,7 @@ export function BoardCard({
           onBlur={() => setPreview(false)}
           onClick={(e) => {
             e.stopPropagation();
-            onOpenHistory();
+            onOpen();
           }}
           onPointerDown={(e) => e.stopPropagation()}
         >
@@ -253,11 +270,11 @@ export function BoardCard({
       {...listeners}
       {...attributes}
       aria-roledescription="card"
-      aria-label={cardDescription(item)}
+      aria-label={progress ? `${cardDescription(item)}, ${progressLabel(progress)}` : cardDescription(item)}
       onMouseEnter={openPreview}
       onMouseLeave={closePreview}
       onClick={() => {
-        if (!isDragging) onOpenHistory();
+        if (!isDragging) onOpen();
       }}
       // Composed, not replacing: the spread above carries the drag sensor's onKeyDown, and a
       // prop declared after it would shadow it. The sensor gets first refusal and signals it
@@ -267,7 +284,7 @@ export function BoardCard({
         if (e.defaultPrevented) return;
         if (e.key === 'Enter') {
           e.preventDefault();
-          onOpenHistory();
+          onOpen();
         }
       }}
     >
@@ -275,6 +292,7 @@ export function BoardCard({
         <BoardCardFace
           item={item}
           events={events}
+          progress={progress}
           types={types}
           today={today}
           menu={menu}

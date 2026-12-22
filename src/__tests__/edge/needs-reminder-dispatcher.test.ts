@@ -34,11 +34,12 @@ async function q<T>(sql: string, params: unknown[] = []): Promise<T[]> {
 
 function store(sent: string[], status: () => SendResult): NeedsSendStore {
   return {
-    loadList: async (id) => (await q<never>(`SELECT id, contact_id, title, intro_message, status, content_version, reminder_count FROM public.needs_lists WHERE id = $1`, [id]))[0] ?? null,
-    loadContact: async (id) => (await q<never>(`SELECT first_name, email FROM public.contacts WHERE id = $1`, [id]))[0] ?? null,
+    loadList: async (id) => (await q<never>(`SELECT id, contact_id, title, intro_message, status, content_version, reminder_count, recipient FROM public.needs_lists WHERE id = $1`, [id]))[0] ?? null,
+    loadRecipient: async (id) => (await q<never>(`SELECT first_name, email FROM public.needs_recipient($1)`, [id]))[0] ?? null,
     countItems: async (id) => (await q<{ n: number }>(`SELECT count(*)::int AS n FROM public.needs_items WHERE list_id = $1`, [id]))[0].n,
     progress: async (id) => (await q<never>(`SELECT actionable, fulfilled, required_open FROM public.needs_list_progress(ARRAY[$1]::uuid[])`, [id]))[0],
-    hasActivePortalAccount: async (c) => (await q(`SELECT 1 FROM public.client_portal_accounts WHERE contact_id = $1 AND status = 'active' AND user_id IS NOT NULL`, [c])).length > 0,
+    recipientHasLogin: async (c, r) => (await q<{ r: boolean }>(`SELECT public.needs_recipient_has_login($1, $2) AS r`, [c, r]))[0].r,
+    addItems: async () => ({ status: 'not_open' }),
     issueStartLink: async () => {
       throw new Error('a scheduled reminder never mints a start link');
     },
@@ -69,14 +70,9 @@ function deps(sent: string[], over: Partial<DispatcherDeps> = {}, status: () => 
     authorizeOwner: fakeOwnerAuth(),
     loadSettings: async () => (await q<{ value: unknown }>(`SELECT value FROM public.app_settings WHERE key = 'needs_reminders'`))[0]?.value ?? null,
     sentLists: () => q<DispatchListRow>(
-      `SELECT id, contact_id, title, intro_message, status, content_version, reminder_count, reminders_paused,
-              sent_at::text, last_reminded_at::text
+      `SELECT id, contact_id, title, intro_message, status, content_version, reminder_count, recipient, reminders_paused,
+              sent_at::text, last_reminded_at::text, items_added_at::text
          FROM public.needs_lists WHERE status = 'sent' ORDER BY id`),
-    async activeContacts(ids) {
-      const rows = await q<{ contact_id: string }>(
-        `SELECT DISTINCT contact_id FROM public.client_portal_accounts WHERE contact_id = ANY($1::uuid[]) AND status = 'active' AND user_id IS NOT NULL`, [ids]);
-      return new Set(rows.map((r) => r.contact_id));
-    },
     async archivedContacts(ids) {
       const rows = await q<{ id: string }>(
         `SELECT id FROM public.contacts WHERE id = ANY($1::uuid[]) AND archived_at IS NOT NULL`, [ids]);
@@ -207,15 +203,35 @@ describe('reminder settings and due math', () => {
     const now = new Date('2026-06-15T12:00:00Z');
     const row = (over: Partial<DispatchListRow>): DispatchListRow => ({
       id: 'x', contact_id: 'c', title: 't', intro_message: null, status: 'sent', content_version: 0, reminder_count: 0,
-      reminders_paused: false, sent_at: '2026-06-01T12:00:00Z', last_reminded_at: null, ...over,
+      reminders_paused: false, sent_at: '2026-06-01T12:00:00Z', last_reminded_at: null, items_added_at: null, recipient: 'contact', ...over,
     });
     const s = { enabled: true, interval_days: 7, max_reminders: 2 };
     expect(isReminderDue(row({}), s, now)).toBe(true);
     expect(isReminderDue(row({ last_reminded_at: '2026-06-10T12:00:00Z' }), s, now)).toBe(false);
     expect(isReminderDue(row({ last_reminded_at: '2026-06-08T12:00:00Z' }), s, now)).toBe(true);
+    // Items added since: they were emailed about it then.
+    expect(isReminderDue(row({ items_added_at: '2026-06-10T12:00:00Z' }), s, now)).toBe(false);
+    expect(isReminderDue(row({ last_reminded_at: '2026-06-08T12:00:00Z', items_added_at: '2026-06-02T12:00:00Z' }), s, now)).toBe(true);
+    expect(isReminderDue(row({ items_added_at: 'not a date' }), s, now)).toBe(false);
     expect(isReminderDue(row({ reminder_count: 2 }), s, now)).toBe(false);
     expect(isReminderDue(row({ reminders_paused: true }), s, now)).toBe(false);
     expect(isReminderDue(row({ status: 'submitted' }), s, now)).toBe(false);
     expect(isReminderDue(row({ sent_at: null }), s, now)).toBe(false);
+  });
+});
+
+describe('a request to the spouse', () => {
+  it('is reminded at their address when they can sign in, and never through the contact', async () => {
+    await setSettings({ enabled: true, interval_days: 7, max_reminders: 3 });
+    const couple = await seedContact(db, { first_name: 'Ada', email: 'both-a@example.test', spouse_first_name: 'Grace', spouse_email: 'both-g@example.test' });
+    await seedPortalAccount(db, couple, { email: 'both-a@example.test' });
+    const id = await sentList(couple, { daysAgo: 8 });
+    await db.query(`UPDATE public.needs_lists SET recipient = 'spouse' WHERE id = $1`, [id]);
+    const sent: string[] = [];
+    // Only the contact signs in: a schedule mints no link, so nobody is emailed.
+    expect((await run(deps(sent))).body).toMatchObject({ due: 1, sent: 0, failures: 0 });
+    await seedPortalAccount(db, couple, { email: 'both-g@example.test' });
+    expect((await run(deps(sent))).body).toMatchObject({ due: 1, sent: 1 });
+    expect(sent).toEqual(['both-g@example.test']);
   });
 });

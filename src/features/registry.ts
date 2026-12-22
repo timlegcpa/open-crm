@@ -4,6 +4,7 @@ import { manifest as crm } from '@/features/crm/manifest';
 import { manifest as documents } from '@/features/documents/manifest';
 import { manifest as email } from '@/features/email/manifest';
 import { manifest as esign } from '@/features/esign/manifest';
+import { manifest as fax } from '@/features/fax/manifest';
 import { manifest as marketing } from '@/features/marketing/manifest';
 import { manifest as mcp } from '@/features/mcp/manifest';
 import { manifest as messages } from '@/features/messages/manifest';
@@ -46,6 +47,7 @@ export const FEATURES: readonly FeatureManifest[] = [
   documents,
   messages,
   esign,
+  fax,
   email,
   marketing,
   portal,

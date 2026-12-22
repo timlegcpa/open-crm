@@ -244,11 +244,13 @@ export function createEnvelope(input: CreateEnvelopeRequest) {
  * One source PDF into a draft envelope, as multipart: base64 inside JSON made the worker
  * hold four copies of a large file at once, and a 20 MB PDF killed it.
  */
-export function uploadDocument(envelopeId: string, file: File) {
+export function uploadDocument(envelopeId: string, file: File, storedDocumentId?: string) {
   const form = new FormData();
   form.append('file', file);
   form.append('envelope_id', envelopeId);
   form.append('file_name', fitFileName(file.name));
+  // So a virus found in the stored document later locks the envelope made from it.
+  if (storedDocumentId) form.append('document_id', storedDocumentId);
   return invokeEdge(FN.uploadDocument, form, { parse: (d) => uploadDocumentAnswer.parse(d) });
 }
 
@@ -287,7 +289,7 @@ export async function importStoredDocument(envelopeId: string, documentId: strin
     blob = await res.blob();
   }
   // upload-document checks the part's type, the %PDF bytes and a name of at most 200 characters.
-  await uploadDocument(envelopeId, new File([blob], fitFileName(doc.original_filename), { type: 'application/pdf' }));
+  await uploadDocument(envelopeId, new File([blob], fitFileName(doc.original_filename), { type: 'application/pdf' }), documentId);
 }
 
 /** Reorder or delete pages. The server remaps every field's page index in the same call. */

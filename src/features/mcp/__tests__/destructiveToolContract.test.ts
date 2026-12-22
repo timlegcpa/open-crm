@@ -1,11 +1,9 @@
 // The safety contract of the connector's destructive tools, mechanized over the source.
 //
-// Eleven tools need the user's explicit go-ahead (confirmed_with_user): delete_quote,
-// delete_request and delete_note, which destroy a row; update_contact and update_note,
-// which overwrite what was recorded; accept_quote, which turns a proposal into live work;
-// correct_contact_email, which moves a routing address; send_request and remind_request,
-// which email a client and cannot be recalled; and close_request and accept_request, which
-// change what the client sees and can do. No tool changes a portal sign-in address: the
+// The CONFIRMED tools below need the user's explicit go-ahead (confirmed_with_user): every one
+// that destroys something, overwrites what was recorded, moves a routing address, turns a
+// proposal into live work, emails or shows a client something, or changes what the client can
+// do. No tool changes a portal sign-in address: the
 // go-ahead is a flag the model sets, and the connector reads text clients wrote. The three request tools also need a review token, checked against the request
 // as it stands, and the two outward ones spend the one client email an HTTP request
 // allows, before they act. delete_quote destroys a row permanently. It is bounded by a state gate (proposed only, in
@@ -112,15 +110,28 @@ const required = requiredByTool(SOURCE);
 const bodies = handlerBodies(SOURCE);
 /** The tools that act only on the user's explicit go-ahead. Every delete_* tool must be one. */
 const CONFIRMED = [
-  'accept_quote', 'accept_request', 'close_request', 'correct_contact_email', 'delete_note', 'delete_quote',
-  'delete_request', 'remind_request', 'send_request', 'update_contact', 'update_note',
+  'accept_quote', 'accept_request', 'add_to_request', 'close_request', 'correct_contact_email', 'delete_card_issue', 'delete_contact',
+  'delete_document', 'delete_folder', 'delete_note', 'delete_quote', 'delete_request', 'remind_request', 'send_request', 'update_contact',
+  'update_note', 'upload_document',
+  'delete_esign_draft', 'resend_esign_invite', 'send_esign_envelope', 'void_esign_envelope',
+  'send_client_email', 'send_fax',
 ];
+/** The tools that send what a preview tool showed (0021, 0022): one budget with OUTWARD. */
+const PREVIEWED = {
+  send_fax: { preview: 'preview_fax', canonical: 'canonicalFax(source, number)', act: 'ctx.direct.sendFax(' },
+  send_client_email: { preview: 'preview_client_email', canonical: 'canonicalClientEmail(email)', act: 'composed.send()' },
+} as const;
 /** The tools that email a client. Each spends the per-request send budget. */
-const OUTWARD = ['remind_request', 'send_request'];
+const OUTWARD = ['add_to_request', 'remind_request', 'send_request'];
+const ACT: Record<string, string> = { add_to_request: 'ctx.outward.add(', remind_request: 'ctx.outward.remind(', send_request: 'ctx.outward.send(' };
 /** The tools that act on a request someone read: each takes and verifies a review token. */
-const REVIEWED = ['delete_request', 'remind_request', 'send_request', 'update_request'];
+const REVIEWED = ['add_to_request', 'delete_request', 'remind_request', 'send_request', 'update_request'];
 /** The tools that record every refusal (through one `refuse` bound to their own action). */
-const REFUSING = ['delete_request', 'remind_request', 'send_request'];
+const REFUSING = ['add_to_request', 'delete_request', 'remind_request', 'send_request'];
+/** The e-sign tools that email a client, and the arm function each acts through. */
+const ESIGN_OUTWARD: Record<string, string> = { resend_esign_invite: 'resend', send_esign_envelope: 'send', void_esign_envelope: 'void' };
+/** The e-sign tools that act on an envelope someone read. */
+const ESIGN_REVIEWED = [...Object.keys(ESIGN_OUTWARD), 'delete_esign_draft'];
 /** The body with its leading `const refuse = ...;` binding removed: what runs first. */
 const afterRefuse = (body: string) => body.replace(/^\{\s*/, '').replace(/^const refuse = [^\n]*\n\s*/, '');
 const destructive = Object.keys(required).filter((n) => n.startsWith('delete_'));
@@ -128,9 +139,9 @@ const confirming = Object.keys(required).filter((n) => required[n].includes('con
 
 describe('the destructive tool contract', () => {
   it('finds every tool and the guarded ones (the parser still works)', () => {
-    expect(Object.keys(required)).toHaveLength(31);
+    expect(Object.keys(required)).toHaveLength(60);
     expect(Object.keys(bodies).sort()).toEqual(Object.keys(required).sort());
-    expect(destructive.sort()).toEqual(['delete_note', 'delete_quote', 'delete_request']);
+    expect(destructive.sort()).toEqual(['delete_card_issue', 'delete_contact', 'delete_document', 'delete_esign_draft', 'delete_folder', 'delete_note', 'delete_quote', 'delete_request']);
     for (const tool of destructive) expect(CONFIRMED).toContain(tool);
   });
 
@@ -159,6 +170,20 @@ describe('the destructive tool contract', () => {
     expect(body).not.toMatch(/error\.message|\$\{error/);
   });
 
+  it('delete_contact asks for the name and the go-ahead, checks before the claim and under it, and runs the one shared delete', () => {
+    expect(required.delete_contact).toEqual(['contact_id', 'full_name', 'confirmed_with_user']);
+    const body = bodies.delete_contact;
+    const at = (needle: string) => {
+      const i = body.indexOf(needle);
+      expect(i, needle).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    expect(at('args.confirmed_with_user !== true')).toBeLessThan(at('await check(null)'));
+    expect(at("first.outcome !== 'may_start'")).toBeLessThan(at('await deleteContact(ctx.contactDelete, contactId, ctx.log'));
+    expect(at("return held.outcome === 'approved'")).toBeLessThan(at('ctx.outward.contactDeleted('));
+    expect(body).not.toMatch(/error\.message|\$\{error/);
+  });
+
   it('accept_quote binds the accept to the quote that was read back, as delete_quote does, mapping every refusal', () => {
     expect(required.accept_quote).toEqual(['contact_id', 'quote_id', 'service_type', 'confirmed_with_user']);
     const body = bodies.accept_quote;
@@ -174,7 +199,7 @@ describe('the destructive tool contract', () => {
   });
 
   it('no tool reaches a sign-in: nothing calls Auth or the sign-in functions', () => {
-    expect(TOOLS.map((t) => t.name).filter((n) => /portal|sign_?in/.test(n))).toEqual([]);
+    expect(TOOLS.map((t) => t.name).filter((n) => /portal|(?<!e)sign_?in/.test(n))).toEqual([]);
     expect(SOURCE).not.toMatch(/portal_login_for_change|portal_set_login_email|setSignInEmail|auth\.admin/);
   });
 
@@ -191,7 +216,9 @@ describe('the destructive tool contract', () => {
 
   it.each(REVIEWED)('%s requires a review token and verifies it against the request as stored', (tool) => {
     expect(required[tool]).toEqual(
-      tool === 'update_request' ? ['list_id', 'contact_id', 'review_token', 'title', 'items'] : ['list_id', 'contact_id', 'review_token', 'confirmed_with_user'],
+      tool === 'update_request' ? ['list_id', 'contact_id', 'review_token', 'title', 'items']
+        : tool === 'add_to_request' ? ['list_id', 'contact_id', 'review_token', 'items', 'confirmed_with_user']
+        : ['list_id', 'contact_id', 'review_token', 'confirmed_with_user'],
     );
     const body = bodies[tool];
     expect(body).toContain('reviewToken(args.review_token)');
@@ -210,9 +237,36 @@ describe('the destructive tool contract', () => {
     expect(afterRefuse(body).startsWith('if (ctx.budget.sends >= MAX_SENDS_PER_REQUEST)')).toBe(true);
     expect(at('ctx.review.verify(')).toBeLessThan(at('ctx.budget.sends++'));
     expect(at('args.confirmed_with_user !== true')).toBeLessThan(at('ctx.budget.sends++'));
-    expect(at('ctx.budget.sends++')).toBeLessThan(at(`ctx.outward.${tool === 'send_request' ? 'send' : 'remind'}(`));
+    expect(at('ctx.budget.sends++')).toBeLessThan(at(ACT[tool]));
     // The attempt row is written, and checked, before anything goes out.
-    expect(at(`if (!(await attemptRow(ctx, 'mcp_${tool}'`)).toBeLessThan(at(`ctx.outward.${tool === 'send_request' ? 'send' : 'remind'}(`));
+    expect(at(`if (!(await attemptRow(ctx, 'mcp_${tool}'`)).toBeLessThan(at(ACT[tool]));
+  });
+
+  it.each(Object.entries(PREVIEWED))('%s sends only what its preview showed, once, on the shared budget, recording every refusal', (tool, { preview, canonical, act }) => {
+    const body = bodies[tool];
+    const at = (needle: string) => {
+      const i = body.indexOf(needle);
+      expect(i, needle).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    expect(afterRefuse(body).startsWith('if (ctx.budget.sends >= MAX_SENDS_PER_REQUEST)')).toBe(true);
+    expect(required[tool]).toEqual(expect.arrayContaining(['contact_id', 'review_token', 'confirmed_with_user']));
+    expect(body).toContain(`reviewToken(args.review_token, '${preview}')`);
+    expect(at(canonical)).toBeLessThan(at('ctx.budget.sends++'));
+    expect(at('args.confirmed_with_user !== true')).toBeLessThan(at('ctx.budget.sends++'));
+    expect(at('ctx.budget.sends++')).toBeLessThan(at(act));
+    expect(body.split(act)).toHaveLength(2);
+    expect(body).toContain(`refused(ctx, 'mcp_${tool}', reason, args, message)`);
+    expect(body.slice(0, at('ctx.budget.sends++')).replace(/^\{\s*/, '')).not.toMatch(/return toolError\(/);
+    expect(body).toContain(`auditDelegated(ctx, 'mcp_${tool}'`);
+    // The token is minted by the preview and nowhere else.
+    expect(Object.keys(bodies).filter((n) => bodies[n].includes('review.mint(') && bodies[n].includes(canonical))).toEqual([preview]);
+  });
+
+  it('send_client_email claims the stored row before it asks the mail provider', () => {
+    const body = bodies.send_client_email;
+    expect(body.indexOf("rpc('mcp_claim_client_email'")).toBeLessThan(body.indexOf("claim.outcome !== 'claimed'"));
+    expect(body.indexOf("claim.outcome !== 'claimed'")).toBeLessThan(body.indexOf('composed.send()'));
   });
 
   it.each(REFUSING)('%s records its refusals under its own action, never returning a bare tool error', (tool) => {
@@ -243,6 +297,7 @@ describe('the destructive tool contract', () => {
     expect(bodies.send_request).toContain('version: list.content_version, email: contact.email');
     expect(bodies.remind_request).toContain('version: list.content_version, email: contact.email');
     expect(bodies.remind_request).toContain("ctx.db.rpc('mcp_claim_reminder'");
+    expect(bodies.add_to_request).toContain('version: list.content_version, email: contact.email');
     for (const tool of OUTWARD) expect(bodies[tool]).toContain(`auditDelegated(ctx, 'mcp_${tool}'`);
   });
 
@@ -252,6 +307,15 @@ describe('the destructive tool contract', () => {
     expect(body.indexOf('args.confirmed_with_user !== true')).toBeLessThan(body.indexOf(`auditedRpc(ctx, 'mcp_${tool}'`));
     expect(body).toContain('p_contact_id: args.contact_id');
     expect(body).not.toMatch(/error\.message|\$\{error/);
+  });
+
+  it('upload_document checks the go-ahead, then the name and the cap, before it decodes or stores anything', () => {
+    expect(required.upload_document).toEqual(['contact_id', 'contact_name', 'filename', 'content_base64', 'confirmed_with_user']);
+    const body = bodies.upload_document;
+    const order = ['args.confirmed_with_user !== true', "'mcp_upload_check'", 'readAgentUpload(args)', 'storeDocument(', "'mcp_file_document'"].map((s) => body.indexOf(s));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(TOOLS.find((t) => t.name === 'upload_document')!.description).toMatch(/contact's name, the file name and the folder.*will be able to open it/);
   });
 
   it('the moves are compare-and-swapped on what the caller read', () => {
@@ -269,6 +333,48 @@ describe('the destructive tool contract', () => {
       expect(body).toContain(`exactSentinel(error, '${code}')`);
     }
     expect(body).not.toMatch(/error\.message|\$\{error/);
+  });
+
+  it.each(ESIGN_REVIEWED)('%s acts only on an envelope from here, at the content the token was minted over', (tool) => {
+    expect(required[tool]).toEqual(expect.arrayContaining(['envelope_id', 'contact_id', 'review_token', 'confirmed_with_user']));
+    const body = bodies[tool];
+    const acts = tool === 'delete_esign_draft' ? "auditedRpc(ctx, 'mcp_delete_esign_draft'" : `ctx.esign.${ESIGN_OUTWARD[tool]}(`;
+    for (const guard of [
+      'envelopeToken(args.review_token)', 'args.confirmed_with_user !== true', 'readEnvelope(ctx, args.contact_id, args.envelope_id)',
+      "s.envelope.created_via !== 'connector'", 'if (!(await ctx.review.verify(token.token, s.envelope.id, canonicalEnvelope(s))))',
+    ]) {
+      expect([guard, body.indexOf(guard) >= 0]).toEqual([guard, true]);
+      expect(body.indexOf(guard)).toBeLessThan(body.indexOf(acts));
+    }
+    expect(body).not.toMatch(/error\.message|\$\{error/);
+    // Every refusal before the act is recorded, never a bare tool error.
+    expect(body.slice(0, body.indexOf(acts)).replace(/^\{\s*/, '')).not.toMatch(/return toolError\(/);
+    expect(body).toContain(`refused(ctx, 'mcp_${tool}', reason, args, message)`);
+  });
+
+  it.each(Object.entries(ESIGN_OUTWARD))('%s checks the send budget first, spends it and writes the attempt before it acts', (tool, act) => {
+    const body = bodies[tool];
+    const at = (needle: string) => {
+      const i = body.indexOf(needle);
+      expect(i, needle).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    expect(afterRefuse(body).startsWith('if (ctx.budget.sends >= MAX_SENDS_PER_REQUEST)')).toBe(true);
+    expect(at('ctx.review.verify(')).toBeLessThan(at('ctx.budget.sends++'));
+    expect(at('ctx.budget.sends++')).toBeLessThan(at(`ctx.esign.${act}(`));
+    expect(at(`if (!(await attemptRow(ctx, 'mcp_${tool}'`)).toBeLessThan(at(`ctx.esign.${act}(`));
+    // A failure partway is recorded and reported as unknown.
+    expect(body.slice(at(`ctx.esign.${act}(`))).toContain("outcome: 'unknown'");
+    expect(body.match(new RegExp(`ctx\\.esign\\.${act}\\(`, 'g'))).toHaveLength(1);
+  });
+
+  it('only get_esign_envelope mints an envelope token, and no e-sign tool takes a name, an address or a phone', () => {
+    for (const [tool, body] of Object.entries(bodies)) {
+      expect([tool, /ctx\.review\.mint\(envelope\.id/.test(body)]).toEqual([tool, tool === 'get_esign_envelope']);
+    }
+    for (const t of TOOLS.filter((x) => x.name.includes('esign'))) {
+      expect(JSON.stringify(Object.keys(t.inputSchema.properties))).not.toMatch(/email|phone|name|address/);
+    }
   });
 
   it('the detectors go red when the guards are removed', () => {
@@ -303,18 +409,22 @@ describe('the destructive tool contract', () => {
   });
 });
 
+/** The tools that put new content in front of a contact the moment they run. */
+const OPEN_WORLD = ['add_to_request', 'upload_document'];
+
 describe('the tool annotations', () => {
   type Hints = { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
   const hints = Object.fromEntries(TOOLS.map((t) => [t.name, (t as { annotations?: Hints }).annotations]));
 
-  it('every tool carries annotations and says it is closed-world', () => {
-    for (const t of TOOLS) expect([t.name, hints[t.name]?.openWorldHint]).toEqual([t.name, false]);
+  it('every tool carries annotations and says it is closed-world, but the ones that show a contact something new', () => {
+    for (const t of TOOLS) expect([t.name, hints[t.name]?.openWorldHint]).toEqual([t.name, OPEN_WORLD.includes(t.name)]);
   });
 
-  it('only the eight reads are read-only', () => {
+  it('only the reads are read-only', () => {
     expect(TOOLS.filter((t) => hints[t.name]?.readOnlyHint === true).map((t) => t.name).sort()).toEqual([
-      'get_contact', 'list_board', 'list_documents', 'list_open_requests', 'list_requests', 'read_document_text',
-      'read_request_answers', 'search_contacts',
+      'download_request_package', 'get_contact', 'get_esign_envelope', 'list_board', 'list_card_issues', 'list_documents', 'list_esign_envelopes', 'list_esign_templates',
+      'list_faxes',
+      'list_open_requests', 'list_requests', 'preview_fax', 'read_document_text', 'read_request_answers', 'search_contacts', 'view_esign_page',
     ]);
   });
 
@@ -327,15 +437,15 @@ describe('the tool annotations', () => {
 
   it('every confirmed and every delete_* tool is marked destructive; the append-only writes are not', () => {
     for (const tool of [...CONFIRMED, ...destructive]) expect([tool, hints[tool]?.destructiveHint]).toEqual([tool, true]);
-    for (const tool of ['create_contact', 'add_business', 'log_call_note', 'create_request', 'create_work_item', 'add_work_item_note']) {
+    for (const tool of ['create_contact', 'add_business', 'log_call_note', 'create_request', 'create_work_item', 'add_work_item_note', 'create_esign_draft', 'create_card_issue']) {
       expect([tool, hints[tool]?.destructiveHint]).toEqual([tool, false]);
     }
     // A full replacement removes what it is not sent.
-    expect(hints.update_request?.destructiveHint).toBe(true);
+    for (const tool of ['update_request', 'place_esign_boxes']) expect([tool, hints[tool]?.destructiveHint]).toEqual([tool, true]);
   });
 
   it('an email to a client is never marked idempotent: a retry is a second email', () => {
-    for (const tool of OUTWARD) expect([tool, hints[tool]?.idempotentHint]).toEqual([tool, false]);
+    for (const tool of [...OUTWARD, ...Object.keys(ESIGN_OUTWARD), ...Object.keys(PREVIEWED)]) expect([tool, hints[tool]?.idempotentHint]).toEqual([tool, false]);
   });
 });
 

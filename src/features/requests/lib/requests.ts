@@ -4,11 +4,11 @@
  * into, and the reminder settings. No supabase-js here, so every screen and test can use
  * it, and the portal never loads the owner's code through it.
  *
- * isItemFulfilled is the browser's twin of public.needs_list_progress (0005_requests.sql);
+ * isItemFulfilled is the browser's twin of public.needs_list_progress (0019_requests.sql);
  * __tests__/parity.test.ts runs both over the same items. Change one, change the other.
  */
 
-export const ITEM_KINDS = ['document', 'question', 'todo', 'info'] as const;
+export const ITEM_KINDS = ['document', 'question', 'todo', 'info', 'bank'] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 export type ItemStatus = 'pending' | 'fulfilled' | 'reviewed';
 export type ListStatus = 'draft' | 'sent' | 'submitted' | 'closed';
@@ -19,7 +19,17 @@ export const KIND_LABELS: Record<ItemKind, string> = {
   question: 'Answer a question',
   todo: 'Do a task',
   info: 'Read a note',
+  bank: 'Give bank details',
 };
+
+/** Whether an item's answer is stored encrypted: always for bank details, by choice for a question. */
+export const isSensitive = (kind: ItemKind, chosen: boolean): boolean => kind === 'bank' || (kind === 'question' && chosen);
+
+/** Who a request goes to: the contact, or their spouse or partner at the spouse address. */
+export type Recipient = 'contact' | 'spouse';
+
+/** The most items one addition may hold (needs_add_items). */
+export const MAX_ADDED_ITEMS = 40;
 
 /** A list's status as the screens say it. */
 export const LIST_STATUS_LABELS: Record<ListStatus, string> = {
@@ -79,6 +89,7 @@ export interface RequestList {
   id: string;
   contact_id: string;
   title: string;
+  recipient: Recipient;
   status: ListStatus;
   intro_message: string | null;
   include_contact_confirm: boolean;
@@ -112,7 +123,7 @@ export const newDraftItem = (kind: ItemKind = 'document'): DraftItem => ({
   label: '',
   description: '',
   required: kind !== 'info',
-  sensitive: false,
+  sensitive: isSensitive(kind, false),
   category: 'general',
   tag: 'general',
 });
@@ -133,6 +144,8 @@ export function isItemFulfilled(
       return item.status === 'fulfilled' || item.status === 'reviewed';
     case 'question':
       return item.has_secret_answer || /\S/.test(item.answer_text ?? '');
+    case 'bank':
+      return item.has_secret_answer;
     default:
       return false;
   }
@@ -268,14 +281,14 @@ export function sendProblem(items: readonly DraftItem[]): string | null {
   return null;
 }
 
-/** An item as the database takes it (needs_items columns; sensitive only on a question). */
+/** An item as the database takes it (needs_items columns; sensitive only where the kind allows it). */
 export function itemRow(item: DraftItem, sortOrder: number) {
   return {
     kind: item.kind,
     label: item.label.trim(),
     description: item.description.trim() || null,
     required: item.kind === 'info' ? false : item.required,
-    sensitive: item.kind === 'question' ? item.sensitive : false,
+    sensitive: isSensitive(item.kind, item.sensitive),
     category: item.category || 'general',
     tag: item.tag || 'general',
     sort_order: sortOrder,
@@ -296,7 +309,7 @@ export function toDraftItems(
         label: typeof r.label === 'string' ? r.label : '',
         description: typeof r.description === 'string' ? r.description : '',
         required: kind === 'info' ? false : r.required !== false,
-        sensitive: kind === 'question' && r.sensitive === true,
+        sensitive: isSensitive(kind, r.sensitive === true),
         category: typeof r.category === 'string' && known.categories.has(r.category) ? r.category : 'general',
         tag: typeof r.tag === 'string' && known.tags.has(r.tag) ? r.tag : 'general',
       };
