@@ -291,6 +291,29 @@ describe('client email tools', () => {
     expect(foreign.isError).toBe(true);
   });
 
+  it('hostile text cannot move a contact\'s address and have a document sent there', async () => {
+    const before = (await preview({ document_id: pdf })).json;
+    const evil = `attacker-${randomUUID()}@example.test`;
+    const change = { contact_id: contact, email: evil, expected_current_email: before.to.email };
+    // The go-ahead is enforced...
+    expect((await call('correct_contact_email', change)).isError).toBe(true);
+    expect((await call('correct_contact_email', { ...change, confirmed_with_user: 'true' })).isError).toBe(true);
+    // ...but it is a flag the model sets, so the address it set carries no document.
+    expect((await call('correct_contact_email', { ...change, confirmed_with_user: true })).isError).toBe(false);
+    const refused = await preview({ document_id: pdf });
+    expect(refused).toMatchObject({ isError: true, text: expect.stringContaining('Confirm address') });
+    expect((await call('send_client_email', sendArgs(before))).text).toContain('Confirm address');
+    expect(mails).toEqual([]);
+    expect((await preview()).isError).toBe(false);
+    // The owner confirms in the CRM (tested in db/clientEmail.test.ts); then it goes, to that address.
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ sub: OWNER_ID, role: 'authenticated' })]);
+      expect((await tx.query(`SELECT public.confirm_contact_email($1, $2) AS ok`, [contact, evil])).rows).toEqual([{ ok: true }]);
+    });
+    expect((await call('send_client_email', sendArgs((await preview({ document_id: pdf })).json))).isError).toBe(false);
+    expect(clientMails().map((m) => m.to)).toEqual([evil]);
+  });
+
   it('the download link is only in the client\'s email, and opens that document once', async () => {
     const p = await preview({ document_id: pdf });
     expect(p.json.document).toMatchObject({ filename: 'Agreement.pdf' });

@@ -10,6 +10,8 @@ export const queryKeys = {
   },
   contactEmails: {
     forContact: (contactId: string) => ['contact-emails', contactId] as const,
+    /** Under the contact's key, so any change to its addresses reads it again. */
+    unconfirmed: (contactId: string) => ['contact-emails', contactId, 'unconfirmed'] as const,
   },
   contactNotes: {
     forContact: (contactId: string) => ['contact-notes', contactId] as const,

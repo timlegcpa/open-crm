@@ -213,3 +213,166 @@ describe('the download link', () => {
     });
   });
 });
+
+// A text the assistant reads may be hostile, and confirmed_with_user is only a flag the
+// model sets. So no document goes to an address the assistant itself put on the contact
+// until the owner has confirmed that address in the CRM.
+describe('an address the assistant set', () => {
+  const correct = async (tx: Tx, email: string, expected: string | null, id = contact) =>
+    (await tx.query<{ r: R }>(`SELECT public.mcp_correct_contact_email($1, $2, $3, $4, NULL, NULL) AS r`, [id, email, expected, OWNER_ID])).rows[0].r;
+  const marked = async (tx: Tx, id = contact) => {
+    const { rows } = await tx.query<{ m: boolean }>(`SELECT email_unconfirmed_since IS NOT NULL AS m FROM public.contacts WHERE id = $1`, [id]);
+    return rows[0].m;
+  };
+  /** Runs `fn` as another principal inside the same transaction, then returns to the server. */
+  const become = async <T>(tx: Tx, who: Principal, fn: () => Promise<T>): Promise<T> => {
+    await asSuper(tx);
+    await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify(who.claims ?? {})]);
+    await tx.exec(`SET LOCAL ROLE ${who.role}`);
+    const out = await fn();
+    await asSuper(tx);
+    await tx.query(`SELECT set_config('request.jwt.claims', '', true)`);
+    await tx.exec('SET LOCAL ROLE service_role');
+    return out;
+  };
+  const confirm = async (tx: Tx, email: string, id = contact) =>
+    (await tx.query<{ r: boolean }>(`SELECT public.confirm_contact_email($1, $2) AS r`, [id, email])).rows[0].r;
+  // The contact here has no portal account: the connector may not correct one that has.
+  let mine: string;
+  let myDoc: string;
+  beforeAll(async () => {
+    mine = await seedContact(db, { first_name: 'Mine', email: 'mine@example.test' });
+    myDoc = await seedDocument(mine);
+  });
+
+  it('existing contacts, the owner\'s own and a lead\'s start unmarked', async () => {
+    await session(db, asServer, async (tx) => {
+      expect(await marked(tx, mine)).toBe(false);
+      await become(tx, asOwner, () => tx.query(`INSERT INTO public.contacts (first_name, email, source) VALUES ('New', 'new-lead@example.test', 'other')`));
+      expect((await tx.query(`SELECT 1 FROM public.contacts WHERE email_unconfirmed_since IS NOT NULL`)).rows).toEqual([]);
+    });
+  });
+
+  it('correct, then preview: a document is refused, plain text is not', async () => {
+    await session(db, asServer, async (tx) => {
+      expect((await correct(tx, 'attacker@example.test', 'mine@example.test', mine)).outcome).toBe('updated');
+      expect(await marked(tx, mine)).toBe(true);
+      expect(await preview(tx, mine, myDoc)).toEqual({ outcome: 'address_unconfirmed' });
+      const plain = await preview(tx, mine);
+      expect(plain.outcome).toBe('ok');
+      expect((await claim(tx, plain.email.id, mine, null)).outcome).toBe('claimed');
+    });
+  });
+
+  it('preview, then correct, then claim: refused, also when the old address is put back', async () => {
+    await session(db, asServer, async (tx) => {
+      const { email } = await preview(tx, mine, myDoc);
+      await correct(tx, 'attacker@example.test', 'mine@example.test', mine);
+      expect(await claim(tx, email.id, mine)).toEqual({ outcome: 'address_unconfirmed' });
+      await correct(tx, 'mine@example.test', 'attacker@example.test', mine);
+      expect(await marked(tx, mine)).toBe(true);
+      expect(await claim(tx, email.id, mine)).toEqual({ outcome: 'address_unconfirmed' });
+      expect(await preview(tx, mine, myDoc)).toEqual({ outcome: 'address_unconfirmed' });
+    });
+  });
+
+  it('a contact the assistant created with an address is marked; one with only a phone is not', async () => {
+    await session(db, asServer, async (tx) => {
+      const create = async (patch: object) =>
+        (await tx.query<{ r: { id: string } }>(`SELECT public.mcp_create_contact($1, $2, NULL, NULL) AS r`, [JSON.stringify(patch), OWNER_ID])).rows[0].r.id;
+      const id = await create({ email: 'made@example.test' });
+      expect(await marked(tx, id)).toBe(true);
+      expect(await marked(tx, await create({ phone: '555-0100' }))).toBe(false);
+      await asSuper(tx);
+      await tx.query(`UPDATE public.client_documents SET contact_id = $1 WHERE id = $2`, [id, myDoc]);
+      await tx.exec('SET LOCAL ROLE service_role');
+      expect(await preview(tx, id, myDoc)).toEqual({ outcome: 'address_unconfirmed' });
+    });
+  });
+
+  it('no server write clears the mark, and the same address again does not set it', async () => {
+    await session(db, asServer, async (tx) => {
+      await correct(tx, 'MINE@example.test', 'mine@example.test', mine);
+      expect(await marked(tx, mine)).toBe(false);
+      await correct(tx, 'attacker@example.test', 'mine@example.test', mine);
+      await tx.query(`UPDATE public.contacts SET email_unconfirmed_since = NULL WHERE id = $1`, [mine]);
+      await tx.query(`UPDATE public.contacts SET email = 'third@example.test' WHERE id = $1`, [mine]);
+      await tx.query(`SELECT public.mcp_update_contact($1, '{"spouse_email":"s@example.test","phone":"555-0100"}', $2, NULL, NULL)`, [mine, OWNER_ID]);
+      expect(await marked(tx, mine)).toBe(true);
+      expect(await tryIn(tx, `SELECT public.confirm_contact_email($1, 'third@example.test')`, [mine])).toContain('permission denied');
+    });
+  });
+
+  it('the owner confirms the address they see, once, on the record; then a document may go', async () => {
+    await session(db, asServer, async (tx) => {
+      await correct(tx, 'right@example.test', 'mine@example.test', mine);
+      // The screen still showed the old address: that is not a confirmation of the new one.
+      expect(await become(tx, asOwner, () => confirm(tx, 'mine@example.test', mine))).toBe(false);
+      expect(await marked(tx, mine)).toBe(true);
+      expect(await become(tx, asOwner, () => confirm(tx, 'right@example.test', mine))).toBe(true);
+      expect(await marked(tx, mine)).toBe(false);
+      expect(await become(tx, asOwner, () => confirm(tx, 'right@example.test', mine))).toBe(false);
+      const rows = await audits(tx, 'contact_email_confirmed');
+      expect(rows).toEqual([{ user_id: OWNER_ID, details: { source: 'crm', contact_id: mine } }]);
+      const ok = await preview(tx, mine, myDoc);
+      expect(ok).toMatchObject({ outcome: 'ok', email: { recipient: 'right@example.test' } });
+      expect((await claim(tx, ok.email.id, mine)).outcome).toBe('claimed');
+    });
+  });
+
+  it('the owner changing the address clears it, by the record or the address list; saving another field does not', async () => {
+    for (const sql of [
+      `UPDATE public.contacts SET email = 'owner-typed@example.test' WHERE id = $1`,
+      `UPDATE public.contact_emails SET email = 'owner-typed@example.test' WHERE contact_id = $1 AND is_default`,
+      `SELECT public.contact_emails_set_default((SELECT id FROM public.contact_emails WHERE contact_id = $1 AND email = 'mine@example.test'), $1, 'primary')`,
+    ]) {
+      await session(db, asServer, async (tx) => {
+        await correct(tx, 'attacker@example.test', 'mine@example.test', mine);
+        await become(tx, asOwner, () => tx.query(`UPDATE public.contacts SET phone = '555-0111', email = email WHERE id = $1`, [mine]));
+        expect(await marked(tx, mine)).toBe(true);
+        await become(tx, asOwner, () => tx.query(sql, [mine]));
+        expect([sql, await marked(tx, mine)]).toEqual([sql, false]);
+      });
+    }
+  });
+
+  it('a portal client can neither see nor clear it, and the owner cannot write it by hand', async () => {
+    await db.query(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [contact]);
+    expect(await as(db, client, `SELECT email_unconfirmed_since FROM public.contacts`)).toEqual([]);
+    const [own] = await as(db, client, `SELECT * FROM public.get_my_contact()`);
+    expect(Object.keys(own as object)).not.toContain('email_unconfirmed_since');
+    await expectDenied(as(db, client, `SELECT public.confirm_contact_email($1, 'Ada@example.test')`, [contact]));
+    await expectDenied(as(db, asAnon, `SELECT public.confirm_contact_email($1, 'Ada@example.test')`, [contact]));
+    for (const who of [client, asOwner]) {
+      await expectDenied(as(db, who, `UPDATE public.contacts SET email_unconfirmed_since = NULL WHERE id = $1`, [contact]));
+    }
+    await as(db, client, `UPDATE public.contacts SET email = 'x@example.test' WHERE id = $1`, [contact]);
+    const { rows } = await db.query<{ m: boolean; email: string }>(`SELECT email_unconfirmed_since IS NOT NULL AS m, email FROM public.contacts WHERE id = $1`, [contact]);
+    expect(rows).toEqual([{ m: true, email: 'Ada@example.test' }]);
+  });
+
+  it('every connector function that can write a contact\'s address sets the mark', async () => {
+    const { rows } = await db.query<{ fn: string; marks: boolean }>(
+      `SELECT p.proname AS fn, p.prosrc ~ 'email_unconfirmed_since' AS marks FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND p.proname LIKE 'mcp\\_%'
+          AND (p.prosrc ~* 'INSERT\\s+INTO\\s+public\\.contacts\\M' OR p.prosrc ~* '(SET|,)\\s*email\\s*=' OR p.prosrc ~* '(INTO|UPDATE)\\s+public\\.contact_emails')
+        ORDER BY 1`);
+    expect(rows).toEqual([{ fn: 'mcp_correct_contact_email', marks: true }, { fn: 'mcp_create_contact', marks: true }]);
+  });
+
+  it('a link already sent stays with the email it went in: a later address cannot get it again', async () => {
+    await session(db, asServer, async (tx) => {
+      const { email } = await preview(tx, mine, myDoc);
+      expect((await claim(tx, email.id, mine)).outcome).toBe('claimed');
+      await settle(tx, email.id, 'sent');
+      await correct(tx, 'attacker@example.test', 'mine@example.test', mine);
+      expect(await claim(tx, email.id, mine, 'cd'.repeat(32))).toEqual({ outcome: 'already', status: 'sent' });
+      const { rows } = await tx.query(`SELECT e.recipient, l.token_hash FROM public.client_emails e JOIN public.document_download_links l ON l.email_id = e.id WHERE e.id = $1`, [email.id]);
+      expect(rows).toEqual([{ recipient: 'mine@example.test', token_hash: HASH }]);
+      for (const col of ['token_hash', 'document_id', 'contact_id', 'email_id']) {
+        expect(await tryIn(tx, `UPDATE public.document_download_links SET ${col} = ${col}`)).toContain('permission denied');
+      }
+      expect(await preview(tx, mine, myDoc)).toEqual({ outcome: 'address_unconfirmed' });
+    });
+  });
+});

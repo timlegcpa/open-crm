@@ -62,6 +62,28 @@ export async function deleteContactEmail(id: string): Promise<void> {
   if (error) throw error;
 }
 
+/**
+ * The contact's address, when an AI assistant set it and the owner has not confirmed it yet;
+ * null otherwise. While it stands, no document can be emailed there (0022_client_emails.sql).
+ */
+export async function getUnconfirmedEmail(contactId: string): Promise<string | null> {
+  const { data, error } = await getSupabase()
+    .from('contacts')
+    .select('email, email_unconfirmed_since')
+    .eq('id', contactId)
+    .maybeSingle();
+  if (error) throw error;
+  const row = data as { email?: string | null; email_unconfirmed_since?: string | null } | null;
+  return row?.email_unconfirmed_since ? (row.email ?? null) : null;
+}
+
+/** Confirms the address the screen showed. False when it is no longer that one. */
+export async function confirmContactEmail(contactId: string, email: string): Promise<boolean> {
+  const { data, error } = await getSupabase().rpc('confirm_contact_email', { p_contact_id: contactId, p_email: email });
+  if (error) throw error;
+  return data === true;
+}
+
 export async function setDefaultContactEmail(id: string, contactId: string, kind: EmailKind): Promise<void> {
   const { error } = await getSupabase().rpc('contact_emails_set_default', {
     p_id: id,

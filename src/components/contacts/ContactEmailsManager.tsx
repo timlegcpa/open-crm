@@ -3,8 +3,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import {
   addContactEmail,
+  confirmContactEmail,
   deleteContactEmail,
   EMAIL_LABELS,
+  getUnconfirmedEmail,
   listContactEmails,
   setDefaultContactEmail,
   updateContactEmail,
@@ -65,6 +67,11 @@ export function ContactEmailsManager({ contactId, kind: onlyKind }: { contactId:
     queryFn: () => listContactEmails(contactId),
   });
   const access = useQuery({ queryKey: portalKeys.access(contactId), queryFn: () => getPortalAccess(contactId) });
+  const unconfirmed = useQuery({
+    queryKey: queryKeys.contactEmails.unconfirmed(contactId),
+    queryFn: () => getUnconfirmedEmail(contactId),
+    enabled: onlyKind !== 'spouse',
+  });
   const [error, setError] = useState<string | null>(null);
   const signIns: SignIn[] = signInAccounts(access.data?.accounts ?? []).map((a) => ({
     accountId: a.id,
@@ -93,6 +100,11 @@ export function ContactEmailsManager({ contactId, kind: onlyKind }: { contactId:
     onSettled: refresh,
   });
 
+  const confirmAddress = (address: string) =>
+    run.mutate(async () => {
+      if (!(await confirmContactEmail(contactId, address))) throw new Error('The address changed meanwhile, so it was not confirmed. Check it again.');
+    });
+
   if (emails.isPending) return <p className="text-sm text-muted-foreground">Loading emails...</p>;
   if (emails.isError) return <p role="alert" className="text-sm text-destructive">Could not load emails: {getErrorMessage(emails.error)}</p>;
 
@@ -105,6 +117,16 @@ export function ContactEmailsManager({ contactId, kind: onlyKind }: { contactId:
         <p role="alert" className="text-sm text-destructive">
           Could not check which addresses sign in to the portal, so addresses cannot be edited right now: {getErrorMessage(access.error)}
         </p>
+      )}
+      {onlyKind !== 'spouse' && unconfirmed.data && (
+        <div className="flex flex-col items-start gap-1.5 rounded-md border border-border bg-muted px-3 py-2 text-[13px]">
+          <p>
+            An AI assistant set the address <span className="font-medium [overflow-wrap:anywhere]">{unconfirmed.data}</span>. No document can be emailed there until you confirm it is right.
+          </p>
+          <Button size="xs" variant="outline" disabled={run.isPending} onClick={() => confirmAddress(unconfirmed.data as string)}>
+            Confirm address
+          </Button>
+        </div>
       )}
       {kinds.map((kind) => (
         <EmailKindSection

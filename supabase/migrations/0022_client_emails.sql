@@ -12,6 +12,7 @@
 --     a lock per contact: the address is the one that was read out, the contact is still
 --     active and its address proven, the document is still theirs, and no more than 3 emails
 --     went to them in 24 hours (an unclear or half-finished one counts as sent).
+--   * No document goes to an address the assistant set until the owner has confirmed it.
 --   * A download link's token is stored as its SHA-256 only. It opens one document, for the
 --     contact that document belongs to, once, within 7 days. Looking never uses it up
 --     (mail scanners open links); document_link_use is the one step that does.
@@ -77,6 +78,191 @@ CREATE POLICY document_download_links_owner_select ON public.document_download_l
   FOR SELECT TO authenticated USING ((SELECT public.is_owner()));
 
 -- ---------------------------------------------------------------------------
+-- An address the connector set
+-- ---------------------------------------------------------------------------
+
+-- The assistant reads text that clients wrote, and its go-ahead is a flag the assistant
+-- itself sets. So hostile text could have it put its own address on a contact and then send
+-- a document there. This mark breaks that chain in the database: while it is set, no email
+-- to the contact may carry a document (below), and only the owner, signed in to the CRM,
+-- can clear it: by confirming the address, or by changing it.
+--
+-- The two doors by which the connector writes contacts.email set it: mcp_create_contact and
+-- mcp_correct_contact_email, redefined here from 0015 and 0007 with that one change each.
+-- mcp_update_contact never writes the address, and no connector function writes the
+-- contact_emails list. A NEW connector function that writes contacts.email must set it too.
+ALTER TABLE public.contacts ADD COLUMN email_unconfirmed_since timestamptz;
+
+COMMENT ON COLUMN public.contacts.email_unconfirmed_since IS
+  'When an AI assistant last set this contact''s email address; null once the owner confirmed or changed it. While set, no email to the contact may carry a document.';
+
+-- The owner changing the address clears the mark, whichever way they do it: the address
+-- list's sync runs in the same session. Any other session (the connector and every server
+-- function) keeps it, whatever it writes.
+CREATE FUNCTION public.contacts_keep_email_mark()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF public.is_owner() THEN
+    IF lower(btrim(COALESCE(NEW.email, ''))) IS DISTINCT FROM lower(btrim(COALESCE(OLD.email, ''))) THEN
+      NEW.email_unconfirmed_since := NULL;
+    END IF;
+  ELSIF NEW.email_unconfirmed_since IS NULL THEN
+    NEW.email_unconfirmed_since := OLD.email_unconfirmed_since;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_contacts_keep_email_mark
+  BEFORE UPDATE OF email, email_unconfirmed_since ON public.contacts
+  FOR EACH ROW EXECUTE FUNCTION public.contacts_keep_email_mark();
+
+-- The owner's Confirm address. It names the address on their screen, so one the assistant
+-- changed meanwhile is not confirmed unseen. True when it cleared the mark.
+CREATE FUNCTION public.confirm_contact_email(p_contact_id uuid, p_email text)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF NOT public.is_owner() THEN
+    RAISE EXCEPTION 'owner required' USING ERRCODE = '42501';
+  END IF;
+  UPDATE public.contacts SET email_unconfirmed_since = NULL
+   WHERE id = p_contact_id AND email_unconfirmed_since IS NOT NULL AND email = p_email;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+  PERFORM public.mcp_audit_row(auth.uid(), 'contact_email_confirmed',
+    jsonb_build_object('source', 'crm', 'contact_id', p_contact_id), NULL, NULL);
+  RETURN true;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.mcp_create_contact(p_patch jsonb, p_actor uuid, p_ip text, p_user_agent text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_email text := NULLIF(btrim(COALESCE(p_patch ->> 'email', '')), '');
+  v_phone text := NULLIF(btrim(COALESCE(p_patch ->> 'phone', '')), '');
+  v_status text := COALESCE(NULLIF(p_patch ->> 'status', ''), 'new_lead');
+  v_source text := COALESCE(NULLIF(p_patch ->> 'source', ''), 'other');
+  v_dup uuid;
+  v_row record;
+BEGIN
+  IF v_email IS NULL AND v_phone IS NULL THEN
+    RAISE EXCEPTION 'mcp_create_contact: email_or_phone_required';
+  END IF;
+  IF v_status = 'esign_signer' OR NOT EXISTS (SELECT 1 FROM public.contact_statuses s WHERE s.key = v_status) THEN
+    RAISE EXCEPTION 'mcp_create_contact: invalid_status';
+  END IF;
+  IF p_patch ? 'source' AND (v_source IN ('lead_intake', 'esign')
+     OR NOT EXISTS (SELECT 1 FROM public.lead_sources t WHERE t.key = v_source AND t.is_active)) THEN
+    RAISE EXCEPTION 'mcp_create_contact: inactive_source';
+  END IF;
+
+  IF v_email IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtext('mcp_create_contact:' || lower(v_email)));
+
+    SELECT c.id INTO v_dup FROM public.contacts c WHERE lower(c.email) = lower(v_email) LIMIT 1;
+    IF v_dup IS NULL THEN
+      SELECT e.contact_id INTO v_dup FROM public.contact_emails e
+       WHERE e.kind = 'primary' AND lower(e.email) = lower(v_email) LIMIT 1;
+    END IF;
+    IF v_dup IS NOT NULL THEN
+      PERFORM public.mcp_audit_row(p_actor, 'mcp_create_contact', jsonb_build_object('outcome', 'duplicate'), p_ip, p_user_agent);
+      RETURN jsonb_build_object('outcome', 'duplicate', 'id', v_dup);
+    END IF;
+  END IF;
+
+  -- Every column named here loses its DEFAULT, so the names fall back to '' as they do
+  -- in the CRM.
+  INSERT INTO public.contacts (first_name, last_name, phone, business_name, email, status, source, email_unconfirmed_since)
+  VALUES (
+    COALESCE(p_patch ->> 'first_name', ''),
+    COALESCE(p_patch ->> 'last_name', ''),
+    v_phone,
+    p_patch ->> 'business_name',
+    v_email,
+    v_status,
+    v_source,
+    CASE WHEN v_email IS NOT NULL THEN now() END)
+  RETURNING id, first_name, last_name, email, phone, status, source INTO v_row;
+
+  PERFORM public.mcp_audit_row(
+    p_actor, 'mcp_create_contact',
+    jsonb_build_object('contact_id', v_row.id, 'status', v_row.status, 'lead_source', v_row.source,
+      'fields', (SELECT COALESCE(jsonb_agg(k ORDER BY k), '[]'::jsonb) FROM jsonb_object_keys(p_patch) AS k)),
+    p_ip, p_user_agent);
+
+  RETURN jsonb_build_object('outcome', 'created', 'id', v_row.id, 'first_name', v_row.first_name,
+                            'last_name', v_row.last_name, 'email', v_row.email, 'phone', v_row.phone,
+                            'status', v_row.status, 'source', v_row.source);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.mcp_correct_contact_email(
+  p_contact_id uuid, p_email text, p_expected_current_email text, p_actor uuid, p_ip text, p_user_agent text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_old text;
+  v_row record;
+BEGIN
+  -- Lock first, then check: without the lock, the portal check below and the UPDATE are a
+  -- window an invitation accepted in between could slip through.
+  SELECT c.email INTO v_old
+    FROM public.contacts c
+   WHERE c.id = p_contact_id
+     FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('outcome', 'not_found');
+  END IF;
+
+  -- A portal account of ANY status. Never narrow this to 'active' (see the comment below).
+  IF EXISTS (SELECT 1 FROM public.client_portal_accounts a WHERE a.contact_id = p_contact_id) THEN
+    PERFORM public.mcp_audit_row(p_actor, 'mcp_correct_contact_email',
+      jsonb_build_object('contact_id', p_contact_id, 'outcome', 'has_portal_account'), p_ip, p_user_agent);
+    RETURN jsonb_build_object('outcome', 'has_portal_account');
+  END IF;
+
+  -- ONE expression for both operands: case-, whitespace- and NULL-tolerant.
+  IF lower(regexp_replace(COALESCE(v_old, ''), '\s', '', 'g'))
+     IS DISTINCT FROM
+     lower(regexp_replace(COALESCE(p_expected_current_email, ''), '\s', '', 'g')) THEN
+    PERFORM public.mcp_audit_row(p_actor, 'mcp_correct_contact_email',
+      jsonb_build_object('contact_id', p_contact_id, 'outcome', 'stale'), p_ip, p_user_agent);
+    RETURN jsonb_build_object('outcome', 'stale');
+  END IF;
+
+  UPDATE public.contacts
+     SET email = p_email,
+         email_unconfirmed_since = CASE WHEN lower(btrim(COALESCE(v_old, ''))) IS DISTINCT FROM lower(btrim(p_email))
+                                        THEN now() ELSE email_unconfirmed_since END
+   WHERE id = p_contact_id
+  RETURNING id, first_name, last_name, email, status INTO v_row;
+
+  PERFORM public.mcp_audit_row(
+    p_actor, 'mcp_correct_contact_email',
+    jsonb_build_object('contact_id', p_contact_id, 'had_previous', v_old IS NOT NULL),
+    p_ip, p_user_agent);
+
+  RETURN jsonb_build_object('outcome', 'updated', 'id', v_row.id, 'first_name', v_row.first_name,
+                            'last_name', v_row.last_name, 'email', v_row.email, 'status', v_row.status);
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- The connector's email
 -- ---------------------------------------------------------------------------
 
@@ -98,7 +284,7 @@ AS $$
 $$;
 
 -- Write the preview. Nothing is sent. A document that is not this contact's answers as a
--- missing one.
+-- missing one. The address and its mark are read in one statement.
 CREATE FUNCTION public.mcp_preview_client_email(
   p_contact_id uuid, p_subject text, p_body text, p_document_id uuid, p_actor uuid, p_ip text, p_user_agent text)
 RETURNS jsonb
@@ -114,12 +300,15 @@ BEGIN
   IF v_refusal IS NOT NULL THEN
     RETURN jsonb_build_object('outcome', v_refusal);
   END IF;
-  SELECT c.first_name, c.last_name, btrim(c.email) AS email INTO v_contact FROM public.contacts c WHERE c.id = p_contact_id;
+  SELECT c.first_name, c.last_name, btrim(c.email) AS email, c.email_unconfirmed_since INTO v_contact FROM public.contacts c WHERE c.id = p_contact_id;
   IF p_document_id IS NOT NULL THEN
     SELECT d.original_filename INTO v_document_name
       FROM public.client_documents d WHERE d.id = p_document_id AND d.contact_id = p_contact_id;
     IF NOT FOUND THEN
       RETURN jsonb_build_object('outcome', 'document_not_found');
+    END IF;
+    IF v_contact.email_unconfirmed_since IS NOT NULL THEN
+      RETURN jsonb_build_object('outcome', 'address_unconfirmed');
     END IF;
   END IF;
 
@@ -157,6 +346,7 @@ AS $$
 DECLARE
   v_row public.client_emails%ROWTYPE;
   v_refusal text;
+  v_contact record;
   v_sent integer;
 BEGIN
   -- One claim at a time per contact, so two sends cannot both be the third.
@@ -175,7 +365,12 @@ BEGIN
   IF v_refusal IS NOT NULL THEN
     RETURN jsonb_build_object('outcome', v_refusal);
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.contacts c WHERE c.id = p_contact_id AND lower(btrim(c.email)) = lower(v_row.recipient)) THEN
+  SELECT btrim(c.email) AS email, c.email_unconfirmed_since INTO v_contact FROM public.contacts c WHERE c.id = p_contact_id;
+  -- document_name outlives the document, so it says whether this email was to carry one.
+  IF v_row.document_name IS NOT NULL AND v_contact.email_unconfirmed_since IS NOT NULL THEN
+    RETURN jsonb_build_object('outcome', 'address_unconfirmed');
+  END IF;
+  IF lower(v_contact.email) IS DISTINCT FROM lower(v_row.recipient) THEN
     RETURN jsonb_build_object('outcome', 'changed');
   END IF;
   SELECT count(*)::integer INTO v_sent FROM public.client_emails e
@@ -185,8 +380,7 @@ BEGIN
     RETURN jsonb_build_object('outcome', 'limit');
   END IF;
 
-  -- document_name outlives the document: a preview whose document is gone is not sent
-  -- without it.
+  -- A preview whose document is gone is not sent without it.
   IF v_row.document_name IS NOT NULL THEN
     IF NOT EXISTS (SELECT 1 FROM public.client_documents d WHERE d.id = v_row.document_id AND d.contact_id = p_contact_id) THEN
       RETURN jsonb_build_object('outcome', 'document_not_found');
@@ -298,6 +492,8 @@ GRANT UPDATE (status, attempted_at) ON public.client_emails TO service_role;
 GRANT UPDATE (used_at, expires_at) ON public.document_download_links TO service_role;
 
 REVOKE ALL ON FUNCTION
+  public.contacts_keep_email_mark(),
+  public.confirm_contact_email(uuid, text),
   public.client_email_refusal(uuid),
   public.mcp_preview_client_email(uuid, text, text, uuid, uuid, text, text),
   public.mcp_client_email(uuid, uuid),
@@ -316,3 +512,6 @@ GRANT EXECUTE ON FUNCTION
   public.document_link_lookup(text),
   public.document_link_use(text, text, text)
 TO service_role;
+
+-- The owner's own act (it checks is_owner itself).
+GRANT EXECUTE ON FUNCTION public.confirm_contact_email(uuid, text) TO authenticated;
