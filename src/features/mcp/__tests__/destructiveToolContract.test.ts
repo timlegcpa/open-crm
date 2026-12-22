@@ -112,7 +112,7 @@ const required = requiredByTool(SOURCE);
 const bodies = handlerBodies(SOURCE);
 /** The tools that act only on the user's explicit go-ahead. Every delete_* tool must be one. */
 const CONFIRMED = [
-  'accept_quote', 'accept_request', 'close_request', 'correct_contact_email', 'delete_note', 'delete_quote',
+  'accept_quote', 'accept_request', 'close_request', 'correct_contact_email', 'delete_card_issue', 'delete_note', 'delete_quote',
   'delete_request', 'remind_request', 'send_request', 'update_contact', 'update_note',
 ];
 /** The tools that email a client. Each spends the per-request send budget. */
@@ -128,9 +128,9 @@ const confirming = Object.keys(required).filter((n) => required[n].includes('con
 
 describe('the destructive tool contract', () => {
   it('finds every tool and the guarded ones (the parser still works)', () => {
-    expect(Object.keys(required)).toHaveLength(31);
+    expect(Object.keys(required)).toHaveLength(36);
     expect(Object.keys(bodies).sort()).toEqual(Object.keys(required).sort());
-    expect(destructive.sort()).toEqual(['delete_note', 'delete_quote', 'delete_request']);
+    expect(destructive.sort()).toEqual(['delete_card_issue', 'delete_note', 'delete_quote', 'delete_request']);
     for (const tool of destructive) expect(CONFIRMED).toContain(tool);
   });
 
@@ -311,9 +311,9 @@ describe('the tool annotations', () => {
     for (const t of TOOLS) expect([t.name, hints[t.name]?.openWorldHint]).toEqual([t.name, false]);
   });
 
-  it('only the eight reads are read-only', () => {
+  it('only the nine reads are read-only', () => {
     expect(TOOLS.filter((t) => hints[t.name]?.readOnlyHint === true).map((t) => t.name).sort()).toEqual([
-      'get_contact', 'list_board', 'list_documents', 'list_open_requests', 'list_requests', 'read_document_text',
+      'get_contact', 'list_board', 'list_card_issues', 'list_documents', 'list_open_requests', 'list_requests', 'read_document_text',
       'read_request_answers', 'search_contacts',
     ]);
   });
@@ -327,7 +327,7 @@ describe('the tool annotations', () => {
 
   it('every confirmed and every delete_* tool is marked destructive; the append-only writes are not', () => {
     for (const tool of [...CONFIRMED, ...destructive]) expect([tool, hints[tool]?.destructiveHint]).toEqual([tool, true]);
-    for (const tool of ['create_contact', 'add_business', 'log_call_note', 'create_request', 'create_work_item', 'add_work_item_note']) {
+    for (const tool of ['create_contact', 'add_business', 'log_call_note', 'create_request', 'create_work_item', 'add_work_item_note', 'create_card_issue']) {
       expect([tool, hints[tool]?.destructiveHint]).toEqual([tool, false]);
     }
     // A full replacement removes what it is not sent.

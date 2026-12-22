@@ -33,7 +33,9 @@
 // The board tools work the owner's work board (0008): a move needs a reason and the lane
 // the caller read, an archived card is not moved, edited or noted, and a note is
 // append-only. Board history
-// is owner-only, so nothing here reaches a client.
+// is owner-only, so nothing here reaches a client. A card's issues (0023) are its checklist:
+// added and changed freely, deleted on the go-ahead, and only read once the card is
+// archived. archive_board_card is the board's own Archive and Restore, which deletes nothing.
 //
 // The request tools work on drafts and never publish one themselves:
 //   * create_request and update_request write a DRAFT, which the client cannot see.
@@ -84,9 +86,11 @@ import {
   REQUEST_ITEM_KINDS,
   normalizeEmail,
   optionalId,
+  ISSUE_STATUSES,
   parseBoardDate,
   parseBoardNote,
   parseCardTitle,
+  parseIssueFields,
   parseRequestItems,
   parseRequestText,
   pickFrom,
@@ -641,7 +645,7 @@ export const TOOLS = [
     name: 'list_board',
     annotations: { readOnlyHint: true, openWorldHint: false },
     description:
-      "List the cards on the work board: your user's own to-dos, each optionally tied to a contact. Cards are private to your user; a contact never sees them. Archived cards are left out, as they are on the board. The answer gives each lane's stored key and the label your user sees; use the key in every other board tool. At most 200 cards come back; when there are more, truncated is true and you must not call the list complete.",
+      "List the cards on the work board: your user's own to-dos, each optionally tied to a contact. Cards are private to your user; a contact never sees them. Archived cards are left out, as they are on the board. issues counts a card's issues and how many are done, or is null when it has none; list_card_issues reads them. The answer gives each lane's stored key and the label your user sees; use the key in every other board tool. At most 200 cards come back; when there are more, truncated is true and you must not call the list complete.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -714,6 +718,85 @@ export const TOOLS = [
         note: { type: 'string', description: 'The note, 2000 characters at most.' },
       },
       required: ['work_item_id', 'note'],
+    },
+  },
+  {
+    name: 'list_card_issues',
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    description:
+      "List the issues inside one board card: the steps your user is working through, each with its id, title, status, priority, due date and notes. Open ones come first. progress counts them, canceled ones left out. Private to your user; a contact never sees them. At most 200 come back; when there are more, truncated is true and you must not call the list complete.",
+    inputSchema: {
+      type: 'object',
+      properties: { work_item_id: { type: 'string', description: 'The card, from list_board.' } },
+      required: ['work_item_id'],
+    },
+  },
+  {
+    name: 'create_card_issue',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    description:
+      'Add an issue to a board card: one step of the work, private to your user. Read the card with list_card_issues first so you do not add the same step twice. It starts as todo unless you pass status.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        work_item_id: { type: 'string', description: 'The card, from list_board.' },
+        title: { type: 'string', description: 'The step, 200 characters at most.' },
+        status: { type: 'string', enum: [...ISSUE_STATUSES], description: 'Defaults to todo.' },
+        priority: { type: 'string', enum: [...CARD_PRIORITIES], description: 'Defaults to normal.' },
+        due_date: { type: 'string', description: 'Optional, YYYY-MM-DD.' },
+        notes: { type: 'string', description: 'Optional detail, 4000 characters at most.' },
+      },
+      required: ['work_item_id', 'title'],
+    },
+  },
+  {
+    name: 'update_card_issue',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    description:
+      'Change an issue inside a board card: its title, status, priority, due date or notes. Send only the fields you are changing; pass null for due_date or notes to clear it. Notes are replaced whole, so read them first and send back what should stay. This never moves the card itself: finishing every issue does not finish the card.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        issue_id: { type: 'string', description: 'The issue, from list_card_issues.' },
+        title: { type: 'string' },
+        status: { type: 'string', enum: [...ISSUE_STATUSES] },
+        priority: { type: 'string', enum: [...CARD_PRIORITIES] },
+        due_date: { type: ['string', 'null'], description: 'YYYY-MM-DD, or null to clear it.' },
+        notes: { type: ['string', 'null'], description: '4000 characters at most, or null to clear them.' },
+      },
+      required: ['issue_id'],
+    },
+  },
+  {
+    name: 'delete_card_issue',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    description:
+      'Permanently delete one issue from a board card, with its notes. To keep a record of work that will not be done, set its status to canceled with update_card_issue instead. Read the issue back to your user first and get their go-ahead. It cannot be undone.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        issue_id: { type: 'string', description: 'The issue, from list_card_issues.' },
+        work_item_id: { type: 'string', description: 'The card it was read on.' },
+        confirmed_with_user: {
+          type: 'boolean',
+          description: 'Must be true. Set it only after your user has heard which issue this is and told you to delete it.',
+        },
+      },
+      required: ['issue_id', 'work_item_id', 'confirmed_with_user'],
+    },
+  },
+  {
+    name: 'archive_board_card',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    description:
+      "Take a card off the work board by archiving it, or put an archived one back (archived: false). Nothing is deleted: the card keeps its lane, its history and its issues. Archive only what your user asked you to take off the board. An archived card is not in list_board, so keep its id if you may need to restore it.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        work_item_id: { type: 'string' },
+        archived: { type: 'boolean', description: 'true archives the card, false puts it back on the board.' },
+      },
+      required: ['work_item_id', 'archived'],
     },
   },
   {
@@ -805,10 +888,11 @@ const STALE_TOKEN =
   'That review_token does not match the request as it stands now (its content, its answers or its recipient changed, or the token belongs to another request). Nothing was done. Read it again with list_requests, read it back to your user, and confirm again.';
 const INACTIVE_KEY = 'An item names a category or tag that is not in use any more. List the tools again for the current ones.';
 const NO_NOTE = 'No note with that id on that contact. Read the contact again with get_contact.';
+const NO_ISSUE = 'No issue with that id on that card. Read the card again with list_card_issues.';
 const NO_CARD = 'No card with that id. Read the board again with list_board.';
 /** An archived card is off the board: nothing here changes it. */
 const ARCHIVED_CARD = (what: 'edited' | 'moved' | 'noted') =>
-  `That card is archived, so it is not on the board. Nothing was ${what}. The owner restores it from Archived on the board first.`;
+  `That card is archived, so it is not on the board. Nothing was ${what}. If your user wants it back on the board, restore it first with archive_board_card (archived: false).`;
 const INACTIVE_TYPE = 'That kind of work is not in use any more. List the tools again for the current ones.';
 
 /**
@@ -2038,6 +2122,117 @@ export async function callTool(name: string, args: Record<string, unknown>, ctx:
         return toolError(ARCHIVED_CARD('noted'));
       default:
         throw new Error(`mcp_add_work_item_note returned an unknown outcome: ${String((data as { outcome?: string } | null)?.outcome)}`);
+    }
+  }
+
+  if (name === 'list_card_issues') {
+    if (!isUuid(args.work_item_id)) return toolError('work_item_id must be a valid id.');
+    const { data, error } = await rpc('mcp_list_card_issues', { p_work_item_id: args.work_item_id });
+    if (error) throw error;
+    const result = data as ({ outcome?: string; truncated?: boolean } & Record<string, unknown>) | null;
+    if (result?.outcome === 'not_found') return toolError(NO_CARD);
+    if (result?.outcome !== 'listed') throw new Error(`mcp_list_card_issues returned an unknown outcome: ${String(result?.outcome)}`);
+    const { outcome: _outcome, ...listed } = result;
+    return toolText({
+      ...listed,
+      ...(result.truncated ? { truncation_note: 'This card has more issues than are listed. Do not tell your user this is all of them.' } : {}),
+    });
+  }
+
+  if (name === 'create_card_issue') {
+    if (!isUuid(args.work_item_id)) return toolError('work_item_id must be a valid id.');
+    const title = parseCardTitle(args.title);
+    if ('error' in title) return toolError(title.error);
+    // A null field on a new issue is an absent one: there is nothing to clear.
+    const given = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== null));
+    const fields = parseIssueFields(given);
+    if ('error' in fields) return toolError(fields.error);
+    const { data, error } = await rpc('mcp_create_card_issue', {
+      p_work_item_id: args.work_item_id,
+      p_title: title.title,
+      p_status: fields.patch.status ?? null,
+      p_priority: fields.patch.priority ?? null,
+      p_due_date: fields.patch.due_date ?? null,
+      p_notes: fields.patch.notes ?? null,
+    });
+    if (error) throw error;
+    const result = data as { outcome?: string; issue?: unknown } | null;
+    switch (result?.outcome) {
+      case 'created':
+        return toolText({ created: result.issue });
+      case 'not_found':
+        return toolError(NO_CARD);
+      case 'not_on_board':
+        return toolError(ARCHIVED_CARD('edited'));
+      default:
+        throw new Error(`mcp_create_card_issue returned an unknown outcome: ${String(result?.outcome)}`);
+    }
+  }
+
+  if (name === 'update_card_issue') {
+    if (!isUuid(args.issue_id)) return toolError('issue_id must be a valid id. Get it from list_card_issues.');
+    const fields = parseIssueFields(args);
+    if ('error' in fields) return toolError(fields.error);
+    const patch: Record<string, unknown> = { ...fields.patch };
+    if (args.title !== undefined) {
+      const title = parseCardTitle(args.title);
+      if ('error' in title) return toolError(title.error);
+      patch.title = title.title;
+    }
+    if (Object.keys(patch).length === 0) return toolError('No updatable fields supplied.');
+    const { data, error } = await rpc('mcp_update_card_issue', { p_issue_id: args.issue_id, p_patch: patch });
+    if (error) throw error;
+    const result = data as { outcome?: string; issue?: unknown } | null;
+    switch (result?.outcome) {
+      case 'updated':
+        return toolText({ updated: result.issue });
+      case 'not_found':
+        return toolError(NO_ISSUE);
+      case 'not_on_board':
+        return toolError(ARCHIVED_CARD('edited'));
+      default:
+        throw new Error(`mcp_update_card_issue returned an unknown outcome: ${String(result?.outcome)}`);
+    }
+  }
+
+  if (name === 'delete_card_issue') {
+    if (!isUuid(args.issue_id) || !isUuid(args.work_item_id)) return toolError('issue_id and work_item_id must be valid ids. Get them from list_card_issues.');
+    if (args.confirmed_with_user !== true) {
+      return toolError('Not deleted. Read the issue back to your user, get their go-ahead, then call again with confirmed_with_user: true.');
+    }
+    const { data, error } = await rpc('mcp_delete_card_issue', { p_issue_id: args.issue_id, p_work_item_id: args.work_item_id });
+    if (error) throw error;
+    const result = data as { outcome?: string; title?: string } | null;
+    switch (result?.outcome) {
+      case 'deleted':
+        return toolText({ deleted: { id: args.issue_id, title: result.title } });
+      case 'not_found':
+        return toolError(NO_ISSUE);
+      case 'not_on_board':
+        return toolError(ARCHIVED_CARD('edited'));
+      default:
+        throw new Error(`mcp_delete_card_issue returned an unknown outcome: ${String(result?.outcome)}`);
+    }
+  }
+
+  if (name === 'archive_board_card') {
+    if (!isUuid(args.work_item_id)) return toolError('work_item_id must be a valid id.');
+    // Required and strictly boolean: archiving on a missing or misspelled value would do
+    // the opposite of what a restore asked for.
+    if (typeof args.archived !== 'boolean') return toolError('archived must be true (archive the card) or false (put it back on the board).');
+    const { data, error } = await rpc('mcp_set_work_item_archived', { p_id: args.work_item_id, p_archived: args.archived });
+    if (error) throw error;
+    const result = data as { outcome?: string; card?: unknown } | null;
+    switch (result?.outcome) {
+      case 'archived':
+      case 'restored':
+        return toolText({ [result.outcome]: result.card });
+      case 'unchanged':
+        return toolText({ unchanged: result.card, note: args.archived ? 'The card was already archived.' : 'The card was already on the board.' });
+      case 'not_found':
+        return toolError(NO_CARD);
+      default:
+        throw new Error(`mcp_set_work_item_archived returned an unknown outcome: ${String(result?.outcome)}`);
     }
   }
 

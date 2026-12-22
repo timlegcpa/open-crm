@@ -464,7 +464,11 @@ describe('the tools', () => {
       log_call_note: ['log_call_note', 'update_note', 'delete_note'],
       delete_quote: ['delete_quote', 'accept_quote'],
       list_requests: ['list_requests', 'read_request_answers'],
-      add_work_item_note: ['add_work_item_note', 'list_documents', 'read_document_text'],
+      // 0023 adds the card's issues and its archive after the note.
+      add_work_item_note: [
+        'add_work_item_note', 'list_card_issues', 'create_card_issue', 'update_card_issue', 'delete_card_issue', 'archive_board_card',
+        'list_documents', 'read_document_text',
+      ],
     } as Record<string, string[]>)[n] ?? [n]));
     expect(prop('update_contact', 'source').enum!.length).toBeGreaterThan(0);
     // The pipeline and the board are offered from the database, labels with the keys.
@@ -1204,6 +1208,73 @@ describe('the board tools', () => {
     const res = await tool('create_work_item', { title: 'Follow up', contact_id: archived });
     expect(res).toEqual({ isError: true, text: expect.stringMatching(/^That contact is archived/) });
     expect((await db.query(`SELECT 1 FROM public.work_items WHERE contact_id = $1`, [archived])).rows).toHaveLength(0);
+  });
+
+  it('works a card\u2019s issues: add, change, list, count on the board, and delete on the go-ahead', async () => {
+    const id = (await toolJson('create_work_item', { title: 'Plan the launch', contact_id: contactId })).json().created.id as string;
+    const issue = (await toolJson('create_card_issue', { work_item_id: id, title: ' Book a room ', due_date: '2026-11-02', notes: 'Seats ten' })).json().created;
+    expect(issue).toMatchObject({ work_item_id: id, title: 'Book a room', status: 'todo', priority: 'normal', due_date: '2026-11-02', notes: 'Seats ten' });
+    // null on a new issue is an absent field, never the text "null".
+    const second = (await toolJson('create_card_issue', { work_item_id: id, title: 'Send invites', status: null, priority: 'urgent', due_date: null, notes: null })).json().created;
+    expect(second).toMatchObject({ status: 'todo', priority: 'urgent', due_date: null, notes: null });
+    const changed = (await toolJson('update_card_issue', { issue_id: issue.id, status: 'done', due_date: null })).json().updated;
+    expect(changed).toMatchObject({ title: 'Book a room', status: 'done', due_date: null, notes: 'Seats ten' });
+
+    const listed = (await toolJson('list_card_issues', { work_item_id: id })).json();
+    expect(listed.progress).toEqual({ total: 2, done: 1 });
+    expect(listed.issues.map((i: { title: string }) => i.title)).toEqual(['Send invites', 'Book a room']);
+    expect(listed.outcome).toBeUndefined();
+    const board = (await toolJson('list_board', { contact_id: contactId })).json();
+    expect(board.cards.find((c: { id: string }) => c.id === id).issues).toEqual({ total: 2, done: 1 });
+
+    const count = async () => (await db.query(`SELECT id FROM public.work_item_issues WHERE work_item_id = $1`, [id])).rows.length;
+    for (const confirmed_with_user of [undefined, false, 'true', 1]) {
+      expect((await tool('delete_card_issue', { issue_id: second.id, work_item_id: id, confirmed_with_user })).text).toMatch(/^Not deleted/);
+    }
+    expect(await count()).toBe(2);
+    const gone = (await toolJson('delete_card_issue', { issue_id: second.id, work_item_id: id, confirmed_with_user: true })).json();
+    expect(gone).toEqual({ deleted: { id: second.id, title: 'Send invites' } });
+    expect(await count()).toBe(1);
+  });
+
+  it('refuses bad issue fields with a fixed message and an unknown card or issue', async () => {
+    const id = (await toolJson('create_work_item', { title: 'Tidy up' })).json().created.id as string;
+    const bad: [Record<string, unknown>, RegExp][] = [
+      [{ title: '  ' }, /^title is required/],
+      [{ title: 'x'.repeat(201) }, /^title must be 200/],
+      [{ title: 'x', status: 'blocked' }, /^status must be one of/],
+      [{ title: 'x', priority: 'high' }, /^priority must be one of/],
+      [{ title: 'x', due_date: '2027-02-30' }, /^due_date is not a real/],
+      [{ title: 'x', notes: 7 }, /^notes must be text/],
+      [{ title: 'x', notes: 'x'.repeat(4001) }, /^notes must be 4000/],
+    ];
+    for (const [args, message] of bad) expect(await tool('create_card_issue', { work_item_id: id, ...args })).toEqual({ isError: true, text: expect.stringMatching(message) });
+    expect((await db.query(`SELECT 1 FROM public.work_item_issues WHERE work_item_id = $1`, [id])).rows).toHaveLength(0);
+    const nobody = crypto.randomUUID();
+    expect((await tool('create_card_issue', { work_item_id: nobody, title: 'x' })).text).toMatch(/^No card with that id/);
+    expect((await tool('list_card_issues', { work_item_id: nobody })).text).toMatch(/^No card with that id/);
+    expect((await tool('update_card_issue', { issue_id: nobody, title: 'x' })).text).toMatch(/^No issue with that id/);
+    expect((await tool('update_card_issue', { issue_id: nobody })).text).toBe('No updatable fields supplied.');
+    expect((await tool('list_card_issues', { work_item_id: 'x' })).isError).toBe(true);
+  });
+
+  it('archives a card and restores it, never on a value that is not a boolean', async () => {
+    const id = (await toolJson('create_work_item', { title: 'Old news' })).json().created.id as string;
+    const issue = (await toolJson('create_card_issue', { work_item_id: id, title: 'Keep me' })).json().created.id as string;
+    const off = async () => (await db.query<{ off: boolean }>(`SELECT archived_at IS NOT NULL AS off FROM public.work_items WHERE id = $1`, [id])).rows[0].off;
+    for (const archived of [undefined, null, 'false', 0]) expect((await tool('archive_board_card', { work_item_id: id, archived })).text).toMatch(/^archived must be true/);
+    expect(await off()).toBe(false);
+    expect((await toolJson('archive_board_card', { work_item_id: id, archived: true })).json().archived).toMatchObject({ id, title: 'Old news' });
+    expect(await off()).toBe(true);
+    expect((await toolJson('archive_board_card', { work_item_id: id, archived: true })).json().note).toMatch(/already archived/);
+    for (const [name, args] of [
+      ['create_card_issue', { work_item_id: id, title: 'x' }],
+      ['update_card_issue', { issue_id: issue, title: 'x' }],
+      ['delete_card_issue', { issue_id: issue, work_item_id: id, confirmed_with_user: true }],
+    ] as const) expect((await tool(name, args)).text).toMatch(/^That card is archived.*archive_board_card/);
+    expect((await toolJson('list_card_issues', { work_item_id: id })).json()).toMatchObject({ card: { archived: true }, issues: [{ title: 'Keep me' }] });
+    expect((await toolJson('archive_board_card', { work_item_id: id, archived: false })).json().restored).toMatchObject({ id });
+    expect(await off()).toBe(false);
   });
 });
 
