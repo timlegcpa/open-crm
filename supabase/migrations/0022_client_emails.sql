@@ -91,8 +91,9 @@ CREATE POLICY document_download_links_owner_select ON public.document_download_l
 --
 -- The two doors by which the connector writes contacts.email set it: mcp_create_contact and
 -- mcp_correct_contact_email, redefined here from 0015 and 0007 with that one change each.
--- mcp_update_contact never writes the address, and no connector function writes the
--- contact_emails list. A NEW connector function that writes contacts.email must set it too.
+-- No connector function writes the contact_emails list itself, but 0002's sync mirrors what
+-- they write into it: a corrected address, and a spouse's from mcp_update_contact, stay on
+-- the list. Only the owner's own acts use those rows (a portal invitation). A NEW connector function that writes contacts.email must set it too.
 ALTER TABLE public.contacts ADD COLUMN email_unconfirmed_since timestamptz;
 
 COMMENT ON COLUMN public.contacts.email_unconfirmed_since IS
