@@ -329,7 +329,12 @@ describe('an address the assistant set', () => {
         return async () => (await tx.query<{ status: string }>(`SELECT status FROM public.portal_invitations WHERE contact_id = $1`, [id])).rows[0].status;
       };
       const [aLead, aPlanted, anOwn] = [await invited('lead', 'lead_intake', false), await invited('planted', 'other', true), await invited('own', 'other', false)];
+      // Inviting the spouse says nothing about the address the form gave.
+      const half = (await tx.query<{ id: string }>(
+        `INSERT INTO public.contacts (first_name, email, spouse_email, source) VALUES ('Half', 'half@example.test', 'half-spouse@example.test', 'lead_intake') RETURNING id`)).rows[0].id;
+      await tx.query(`SELECT public.create_portal_invitation($1, 'half-spouse@example.test', 'h-half', now() + interval '7 days', NULL)`, [half]);
       await tx.exec(upgrade);
+      expect([await rowMark(tx, 'half@example.test', half), await rowMark(tx, 'half-spouse@example.test', half)]).toEqual([true, false]);
       expect([await aLead(), await aPlanted(), await anOwn()]).toEqual(['pending', 'revoked', 'pending']);
       expect([await corrected(), await refused(), await created(), await spouse(), await phone()]).toEqual([
         [true, true, false], [false, false, false], [true, true, false], [false, false, true], [false, false, false]]);
