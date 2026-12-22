@@ -173,7 +173,7 @@ describe('the tool handlers refuse bad input before any database call', () => {
       rpc,
       outwardCalls,
       db: { rpc },
-      privileged: { openAnswer: outwardCalls, readDocument: outwardCalls },
+      privileged: { openAnswer: outwardCalls, readDocument: outwardCalls, storeDocument: outwardCalls },
       actor: ID,
       ip: null,
       userAgent: null,

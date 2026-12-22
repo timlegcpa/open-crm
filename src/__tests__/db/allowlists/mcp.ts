@@ -55,6 +55,15 @@ export const allowlist: DomainAllowlist = {
     'mcp_read_request_answers(uuid,uuid,uuid,text,text)',
     'mcp_list_documents(uuid,integer,uuid,text,text)',
     'mcp_read_document(uuid,uuid,text,text)',
+    // 0018_mcp_documents: the connector's document and folder tools.
+    'mcp_folder_levels_ensure(uuid,text,text)',
+    'mcp_contact_exists(uuid)',
+    'mcp_file_document(uuid,text,text,text,text,bigint,text,text,uuid,text,text)',
+    'mcp_move_document(uuid,uuid,text,text,uuid,text,text)',
+    'mcp_delete_document(uuid,uuid,uuid,text,text)',
+    'mcp_create_folder(uuid,text,text,uuid,text,text)',
+    'mcp_move_folder(uuid,text,text,text,text,uuid,text,text)',
+    'mcp_delete_folder(uuid,text,text,uuid,text,text)',
   ],
   definerWriteExempt: {
     'mcp_revoke_grant(uuid)':

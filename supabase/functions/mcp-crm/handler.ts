@@ -23,12 +23,14 @@
 //   5. Every read and every write is audited with source 'mcp', inside the same transaction
 //      (see tools.ts and 0007_mcp.sql). The two tools that email a client audit after the
 //      fact, since an email cannot be rolled back, and allow one such email per request.
-//   6. A request is bounded: 100,000 bytes of body, 20 messages per batch, 20 tool calls per
-//      request. Batches run serially and each element can cost a database round trip, so
-//      an uncapped batch would turn one request into any number of writes.
+//   6. A request is bounded: 14,500,000 bytes of body (a 10 MB file as base64, for
+//      upload_document), 20 messages per batch, 20 tool calls per request. The body is read
+//      only AFTER the token check, so a caller with no live grant can never make this
+//      function hold one. Batches run serially and each element can cost a database round
+//      trip, so an uncapped batch would turn one request into any number of writes.
 
 import { createHandler, HttpError, REFUSALS, type RequestContext } from '../_shared/handler.ts';
-import { bearerToken, json as jsonResponse } from '../_shared/http.ts';
+import { BodyError, bearerToken, json as jsonResponse, readBodyBytes } from '../_shared/http.ts';
 import type { Logger, LogSink } from '../_shared/log.ts';
 import { checkPublicLimits, type RateLimitOutcome } from '../_shared/rate-limit.ts';
 import { sha256Hex } from '../_shared/crypto.ts';
@@ -39,7 +41,7 @@ import { TOOL_NAMES, callTool, toolCatalog, type PrivilegedOps, type ToolDb, typ
 
 export const PROTOCOL_VERSION = '2025-11-25';
 export const SERVER_INFO = { name: 'open-crm', version: '1.0.0' } as const;
-export const MAX_BODY_BYTES = 100_000;
+export const MAX_BODY_BYTES = 14_500_000;
 export const MAX_BATCH = 20;
 export const MAX_TOOL_CALLS = 20;
 
@@ -131,10 +133,10 @@ export function createMcpCrmEndpoints(deps: McpCrmDeps) {
     allowHeaders: MCP_ALLOW_HEADERS,
     auth: { public: true },
     rateLimit: limiter('rpc'),
-    body: 'bytes',
-    maxBodyBytes: MAX_BODY_BYTES,
+    // Read below, once the caller is known.
+    body: 'none',
     logSink: deps.logSink,
-    async handle({ req, body, ip, userAgent, log }) {
+    async handle({ req, ip, userAgent, log }) {
       if (!deps.siteUrl) {
         log.error('SITE_URL is not set; refusing to serve');
         throw new HttpError(REFUSALS.internal.status, REFUSALS.internal.error, REFUSALS.internal.code);
@@ -153,6 +155,13 @@ export function createMcpCrmEndpoints(deps: McpCrmDeps) {
         return unauthenticated();
       }
 
+      let body: Uint8Array;
+      try {
+        body = await readBodyBytes(req, MAX_BODY_BYTES);
+      } catch (err) {
+        if (!(err instanceof BodyError)) throw err;
+        throw new HttpError(REFUSALS.tooLarge.status, REFUSALS.tooLarge.error, REFUSALS.tooLarge.code);
+      }
       let parsed: unknown;
       try {
         parsed = JSON.parse(new TextDecoder().decode(body));

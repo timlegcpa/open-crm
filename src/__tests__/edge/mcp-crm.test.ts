@@ -2,6 +2,7 @@
 // mcp-crm: the JSON-RPC endpoint and the metadata endpoint held to the edge contract, then
 // the transport rules and the tools against the real migrations.
 import type { PGlite } from '@electric-sql/pglite';
+import { strToU8, zipSync } from 'fflate';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDb, OWNER_ID as DB_OWNER_ID, seedContact, seedCore, SYSTEM_ID } from '../db/harness';
 import { ALLOWED_ORIGIN, describeEdgeContract, REFUSED_ORIGIN, throwInternal } from './contract';
@@ -11,12 +12,13 @@ import {
   createMcpCrmEndpoints,
   createMcpCrmHandler,
   MAX_BATCH,
+  MAX_BODY_BYTES,
   MCP_ALLOW_HEADERS,
   PROTOCOL_VERSION,
   type McpCrmDeps,
 } from '../../../supabase/functions/mcp-crm/handler';
 import { REFUSALS } from '../../../supabase/functions/_shared/handler';
-import { encryptDocument, encryptPii, sha256Hex, toByteaHex } from '../../../supabase/functions/_shared/crypto';
+import { decryptDocument, encryptDocument, encryptPii, sha256Hex, toByteaHex } from '../../../supabase/functions/_shared/crypto';
 import { createPrivilegedOps } from '../../../supabase/functions/mcp-crm/privileged';
 import type { PrivilegedOps } from '../../../supabase/functions/mcp-crm/tools';
 import type { SendResult } from '../../../supabase/functions/_shared/outbound';
@@ -47,6 +49,7 @@ const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 const noPrivileged: PrivilegedOps = {
   openAnswer: async () => { throw new Error('unexpected openAnswer'); },
   readDocument: async () => { throw new Error('unexpected readDocument'); },
+  storeDocument: async () => { throw new Error('unexpected storeDocument'); },
 };
 /** Test keys: 32 bytes of base64 each, nothing like a provider secret. */
 const ANSWER_KEY = Buffer.from('answer-key-for-tests-0123456789a').toString('base64');
@@ -98,7 +101,7 @@ describeEdgeContract({
   limitedHandler: limited.rpc,
   allowHeaders: MCP_ALLOW_HEADERS,
   credentials: BEARER,
-  body: { kind: 'bytes', valid: bytes(initialize), maxBytes: 100_000 },
+  body: { kind: 'bytes', valid: bytes(initialize), maxBytes: MAX_BODY_BYTES },
 });
 describeEdgeContract({
   name: 'mcp-crm metadata',
@@ -234,6 +237,10 @@ function liveDeps(over: Partial<McpCrmDeps> = {}, store: NeedsSendStore = pglite
         if (!object) throw new Error('no such object');
         return object;
       },
+      upload: async (path, content) => {
+        if (storage.has(path)) throw new Error('an object is already there');
+        storage.set(path, content);
+      },
     }),
     orgName: async () => 'Example Co',
     limit: async () => 'allowed',
@@ -281,6 +288,26 @@ describe('authentication', () => {
       expect(await res.json()).toEqual({ error: REFUSALS.unauthenticated.error, code: REFUSALS.unauthenticated.code });
       expect(res.headers.get('WWW-Authenticate')).toBe(`Bearer resource_metadata="${protectedResourceMetadataUrl(SUPABASE_URL)}"`);
     }
+  });
+
+  it('reads no body for a caller it cannot authenticate, whatever its size', async () => {
+    let read = 0;
+    const stream = () => new ReadableStream<Uint8Array>({
+      pull(c) {
+        read += 1;
+        c.enqueue(new Uint8Array(64 * 1024));
+        if (read > 1000) c.close();
+      },
+    }, { highWaterMark: 0 });
+    const send = (headers: Record<string, string>) =>
+      handler(new Request(FN, { method: 'POST', headers, body: stream(), duplex: 'half' } as RequestInit));
+    for (const headers of [{}, { Authorization: `Bearer mcpat_${'u'.repeat(43)}` }] as Array<Record<string, string>>) {
+      expect((await send(headers)).status).toBe(401);
+      expect(read).toBe(0);
+    }
+    // The same stream from a live grant is read, and cut off at the cap.
+    expect((await send(BEARER)).status).toBe(413);
+    expect(read).toBeLessThanOrEqual(Math.ceil(MAX_BODY_BYTES / (64 * 1024)) + 1);
   });
 
   it('a malformed token reaches no database lookup', async () => {
@@ -464,7 +491,8 @@ describe('the tools', () => {
       log_call_note: ['log_call_note', 'update_note', 'delete_note'],
       delete_quote: ['delete_quote', 'accept_quote'],
       list_requests: ['list_requests', 'read_request_answers'],
-      add_work_item_note: ['add_work_item_note', 'list_documents', 'read_document_text'],
+      add_work_item_note: ['add_work_item_note', 'list_documents', 'read_document_text',
+        'upload_document', 'move_document', 'delete_document', 'create_folder', 'move_folder', 'delete_folder'],
     } as Record<string, string[]>)[n] ?? [n]));
     expect(prop('update_contact', 'source').enum!.length).toBeGreaterThan(0);
     // The pipeline and the board are offered from the database, labels with the keys.
@@ -1424,5 +1452,131 @@ describe('the full-access tools', () => {
       ...UNTRUSTED_MARK, document_id: csv, filename: 'sheet.csv', mime_type: 'text/csv', truncated: false, text: 'name,amount\nAcme LLC,1200\n',
     });
     expect((await tool('read_document_text', { document_id: pdf })).text).toMatch(/application\/pdf/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 0018: documents and folders
+// ---------------------------------------------------------------------------
+
+describe('the document tools', () => {
+  const PDF = new TextEncoder().encode('%PDF-1.7 example');
+  const b64 = (b: Uint8Array) => Buffer.from(b).toString('base64');
+  let seq = 0;
+  const fresh = () => {
+    seq += 1;
+    return seedContact(db, { first_name: 'Grace', last_name: `Documents ${seq}` });
+  };
+  const upload = (contact: string, over: Record<string, unknown> = {}) =>
+    toolJson('upload_document', { contact_id: contact, filename: 'Signed contract.pdf', content_base64: b64(PDF), ...over });
+  const rows = async (contact: string) =>
+    (await db.query<Record<string, any>>(`SELECT * FROM public.client_documents WHERE contact_id = $1`, [contact])).rows;
+
+  it('stores an upload encrypted, in the folder named, and says nobody was emailed', async () => {
+    const id = await fresh();
+    const out = await upload(id, { folder_path: 'Contracts/Signed' });
+    expect(out.isError, out.text).toBe(false);
+    const [row] = await rows(id);
+    expect(out.json().uploaded).toEqual({ document_id: row.id, filename: 'Signed contract.pdf', folder_path: '/Contracts/Signed/', held_by: 'owner', file_size: PDF.byteLength });
+    expect(row).toMatchObject({ encryption_status: 'encrypted', mime_type: 'application/pdf', uploaded_by: DB_OWNER_ID });
+    const object = storage.get(row.storage_path)!;
+    expect(new TextDecoder().decode(object)).not.toContain('%PDF');
+    expect(await decryptDocument(object, row.encryption_iv, DOCUMENT_KEY)).toEqual(PDF);
+    expect(out.text).not.toContain(row.storage_path);
+    expect((await upload(id)).json().uploaded.folder_path).toBe('/Added by assistant/');
+  });
+
+  it('refuses before anything is stored: type, contents, macros, size, encoding, name, folder, contact', async () => {
+    const id = await fresh();
+    const before = storage.size;
+    const macro = zipSync({ '[Content_Types].xml': strToU8('<Types/>'), 'word/document.xml': strToU8('<w/>'), 'word/vbaProject.bin': strToU8('x') });
+    const cases: Array<[Record<string, unknown>, RegExp]> = [
+      [{ filename: 'run.exe' }, /must end in one of/],
+      [{ filename: 'constructor' }, /must end in one of/],
+      [{ filename: 'a.constructor' }, /must end in one of/],
+      [{ filename: '../up.pdf' }, /plain file name/],
+      [{ filename: 'invoice\u202Efdp.pdf' }, /plain file name/],
+      [{ filename: 'photo.png' }, /not a \.png file/],
+      [{ filename: 'letter.docx', content_base64: b64(macro) }, /macros/],
+      [{ content_base64: 'not base64!!' }, /not valid base64/],
+      [{ content_base64: '' }, /required/],
+      [{ content_base64: 'A'.repeat(14_000_000) }, /larger than 10 MB/],
+      [{ folder_path: '/a/../b/' }, /folder path looks like/],
+      [{ contact_id: '30000000-0000-4000-8000-000000000001' }, /^No contact with that id/],
+    ];
+    for (const [over, message] of cases) {
+      const out = await upload(id, over);
+      expect([Object.keys(over), out.isError]).toEqual([Object.keys(over), true]);
+      expect(out.text).toMatch(message);
+    }
+    expect(storage.size).toBe(before);
+    expect(await rows(id)).toEqual([]);
+  });
+
+  it('stores nothing with no document key', async () => {
+    const id = await fresh();
+    const before = storage.size;
+    const h = createMcpCrmHandler(liveDeps({
+      privileged: createPrivilegedOps({ piiKey: ANSWER_KEY, documentKey: null, download: throwInternal, upload: async (path, content) => { storage.set(path, content); } }),
+    }));
+    const res = await (await post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'upload_document', arguments: { contact_id: id, filename: 'a.pdf', content_base64: b64(PDF) } } }, BEARER, h)).json() as { result: { isError: boolean; content: Array<{ text: string }> } };
+    expect(res.result.isError).toBe(true);
+    expect(res.result.content[0].text).toMatch(/^Nothing was uploaded/);
+    expect(storage.size).toBe(before);
+  });
+
+  it('a lost answer to the filing is settled by asking again; a failure that stays is unknown, and the object is kept', async () => {
+    const live = serviceClient(db);
+    const run = async (contact: string, fail: (n: number, act: () => unknown) => Promise<unknown>) => {
+      let n = 0;
+      const flaky = { rpc: (fn: string, args: Record<string, unknown>) => (fn === 'mcp_file_document' ? fail((n += 1), () => live.rpc(fn, args)) : live.rpc(fn, args)) };
+      const h = createMcpCrmHandler(liveDeps({ db: flaky as unknown as McpCrmDeps['db'] }));
+      const res = await (await post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'upload_document', arguments: { contact_id: contact, filename: 'a.pdf', content_base64: b64(PDF) } } }, BEARER, h)).json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
+      return res.result;
+    };
+    const one = await fresh();
+    const settled = await run(one, async (n, act) => {
+      const answer = await act();
+      if (n === 1) throw new Error('connection reset');
+      return answer;
+    });
+    expect(settled.isError).toBeUndefined();
+    expect(await rows(one)).toHaveLength(1);
+
+    const two = await fresh();
+    const before = storage.size;
+    const lost = await run(two, async () => { throw new Error('connection reset'); });
+    expect(lost.isError).toBe(true);
+    expect(lost.content[0].text).toMatch(/^The outcome is unknown/);
+    expect(storage.size).toBe(before + 1);
+  });
+
+  it('moves, renames and deletes a document, the delete only on the go-ahead and never the object', async () => {
+    const id = await fresh();
+    const doc = (await upload(id)).json().uploaded.document_id as string;
+    const path = (await rows(id))[0].storage_path as string;
+    expect((await toolJson('move_document', { contact_id: id, document_id: doc, folder_path: '/Archive/', new_name: 'Old.pdf' })).json())
+      .toMatchObject({ ...UNTRUSTED_MARK, result: 'moved', filename: 'Old.pdf', folder_path: '/Archive/' });
+    expect((await tool('move_document', { contact_id: id, document_id: doc })).text).toMatch(/^Nothing to change/);
+    expect((await tool('move_document', { contact_id: contactId, document_id: doc, new_name: 'Mine.pdf' })).text).toMatch(/^No document with that id/);
+    expect((await tool('delete_document', { contact_id: id, document_id: doc })).text).toMatch(/^Not deleted/);
+    expect(await rows(id)).toHaveLength(1);
+    expect((await toolJson('delete_document', { contact_id: id, document_id: doc, confirmed_with_user: true })).json()).toMatchObject({ result: 'deleted', filename: 'Old.pdf' });
+    expect(await rows(id)).toEqual([]);
+    expect(storage.has(path)).toBe(true);
+  });
+
+  it('makes, moves and deletes folders; a delete needs the go-ahead and keeps the documents', async () => {
+    const id = await fresh();
+    await upload(id, { folder_path: '/A/B/' });
+    expect((await toolJson('create_folder', { contact_id: id, folder_path: '/Z/' })).json().result).toBe('created');
+    expect((await tool('create_folder', { contact_id: id, folder_path: '/' })).isError).toBe(true);
+    expect((await tool('create_folder', { contact_id: id, folder_path: '/Y/', held_by: 'nobody' })).isError).toBe(true);
+    expect((await toolJson('move_folder', { contact_id: id, folder_path: '/A/', new_parent_path: '/Z/' })).json()).toMatchObject({ result: 'moved', folder_path: '/Z/A/', documents_inside: 1 });
+    expect((await tool('move_folder', { contact_id: id, folder_path: '/Z/', new_parent_path: '/Z/A/' })).text).toMatch(/cannot move into itself/);
+    expect((await tool('delete_folder', { contact_id: id, folder_path: '/Z/' })).text).toMatch(/^Not deleted/);
+    expect((await toolJson('list_documents', { contact_id: id })).json().folders.map((f: { folder_path: string }) => f.folder_path)).toEqual(['/Z/', '/Z/A/', '/Z/A/B/']);
+    expect((await toolJson('delete_folder', { contact_id: id, folder_path: '/Z/', confirmed_with_user: true })).json()).toMatchObject({ folders_deleted: 3, documents_moved_to_top_level: 1 });
+    expect((await rows(id)).map((r) => r.folder_path)).toEqual(['/']);
   });
 });

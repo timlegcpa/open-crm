@@ -29,6 +29,12 @@ Deno.serve(
         if (error) throw error;
         return new Uint8Array(await data.arrayBuffer());
       },
+      async upload(path, bytes) {
+        const { error } = await service.storage
+          .from('client-documents')
+          .upload(path, bytes, { contentType: 'application/octet-stream', upsert: false });
+        if (error) throw error;
+      },
     }),
     orgName: async () => (await org.load()).displayName,
     // The review-token key derives from the service-role key, which a connector never
