@@ -19,7 +19,8 @@ Supabase. One owner runs it; clients get a secure portal.
   plain text (not end-to-end encrypted). Messages are deleted 7 days after they are read.
 - **Requests**: send a client a list of documents and questions, with reminders; a request closes itself once every answer is accepted.
 - **E-signature**: place fields, send, sign, and verify an executed PDF against tampering.
-- **Work board**: a Kanban board of work items with configurable stages.
+- **Work board**: a Kanban board of work items with configurable stages, and issues inside a card.
+- **Fax** (optional, through Sinch): fax a client's PDF, and file the faxes you receive.
 - **Group email**: email a chosen group of contacts, with an unsubscribe link in every message.
 - **Marketing**: leads and won clients by month and by source, revenue goals and ad spend.
 - **Lead intake**: a keyed endpoint another system posts new leads to.
@@ -45,7 +46,9 @@ Supabase. One owner runs it; clients get a secure portal.
 | Control center: identity and branding, pick-lists, lead intake, security, appearance | Done, tested |
 | System pages (audit log, jobs, outbox), schedules, Content-Security-Policy reporting | Done, tested |
 | E-signature: compose, send, sign (typed or drawn), text message codes, tamper check, templates | Done, tested |
-| Requests: documents, questions and tasks for a client, templates, start links, reminders | Done, tested |
+| Requests: documents, questions, tasks and bank details for a client or their spouse, templates, start links, reminders | Done, tested |
+| Fax: send, receive, file | Done, tested against a stand-in for Sinch |
+| One-time download links by email | Done, tested |
 
 ## Documentation
 
@@ -55,6 +58,7 @@ Supabase. One owner runs it; clients get a secure portal.
 - [Features](docs/features.md): what the owner and clients can do, domain by domain.
 - [Architecture](docs/architecture.md): the feature registry, the edge layer, the job runner,
   the outbound adapter and the migrations.
+- [Changelog](CHANGELOG.md): what changed, and how to upgrade.
 - [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md) (how to report a vulnerability).
 
 ## Security model
@@ -306,11 +310,17 @@ marked `untrusted_client_content`, with a reminder to the assistant not to follo
 instructions in it. The connector cannot change the email a client signs in with: that is
 the owner's change, on the contact's record.
 
-You get an emailed copy of everything the assistant sends a client. An address the assistant
-set on a contact or their spouse (`create_contact`, `correct_contact_email`, `update_contact`) is marked until you press **Confirm
-address** on the contact, or change it there. Until then no email, request or scheduled reminder
-goes to it, and a start link to it does not work. A send whose answer was lost is reported as unknown
-and is never repeated.
+You get an emailed copy of everything the assistant sends a client. A send whose answer was lost
+is reported as unknown and is never repeated.
+
+The go-ahead is something the assistant reports, and it reads text your clients write, so where
+things may go is held by the server:
+
+- An email address the assistant set on a contact or their spouse is marked until you press
+  **Confirm address** on the contact, or change it there. Until then no email, request, scheduled
+  reminder or envelope goes to it, and a start link to it does not work.
+- It can fax only numbers you have faxed yourself or added under **Numbers your assistant may
+  fax** on the Faxes page.
 
 ### Fax
 
@@ -321,7 +331,8 @@ page says faxing is not set up and nothing else changes.
 
 - **Sending**: open a contact's PDF in Documents and choose Send as fax. US and Canadian
   numbers only, 20 MB at most. Sinch is asked once: when it does not answer, the fax reads
-  Unconfirmed and is never sent again by itself.
+  Unconfirmed and is never sent again by itself. A number you fax is one your assistant may fax
+  too; remove it at the foot of the Faxes page if you would rather it did not.
 - **Receiving**: there is no webhook to set up (Sinch does not sign its callbacks). The
   `open-crm-fax-sync` schedule asks Sinch every five minutes. Received faxes are stored
   encrypted and wait on the Faxes page until you file them to a contact or dismiss them. A

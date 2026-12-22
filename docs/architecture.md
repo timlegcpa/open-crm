@@ -203,6 +203,7 @@ test harness:
 | `0022_client_emails` | Emails to one contact prepared with an AI assistant, one-time document links (only the token's hash is stored), and the mark on an address an assistant set, which blocks its emails, requests, reminders and start links until the owner confirms it. |
 | `0023_board_issues` | Issues inside a board card, the owner's setting for how long a card stays in Done, and the AI connector's issue and archive tools. |
 | `0024_mcp_delete_contact` | The check around the AI connector's contact delete: the exact name, the cap of 10 in 24 hours, and the count of what goes. The delete itself is `_shared/contact-delete.ts`, shared with the owner's. |
+| `0025_connector_consent` | The marks on addresses the connector set, applied to its envelopes, and the consent version that covers the tools of 0018 to 0024. |
 
 Every migration states the schema's rules in its header, and
 `src/__tests__/db/invariants.test.ts` checks the migrated catalog against them (row-level

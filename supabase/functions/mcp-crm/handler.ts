@@ -43,7 +43,7 @@ import type { ReviewSigner } from './review-token.ts';
 import { TOOL_NAMES, callTool, toolCatalog, type PrivilegedOps, type ToolDb, type Vocabulary } from './tools.ts';
 
 export const PROTOCOL_VERSION = '2025-11-25';
-export const SERVER_INFO = { name: 'open-crm', version: '1.0.0' } as const;
+export const SERVER_INFO = { name: 'open-crm', version: '1.1.0' } as const;
 export const MAX_BODY_BYTES = 14_500_000;
 export const MAX_BATCH = 20;
 export const MAX_TOOL_CALLS = 20;

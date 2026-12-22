@@ -152,7 +152,8 @@ owner says yes, send it. See [AI connector](#ai-connector-mcp-0007_mcp-0015_mcp-
 **Owner.** Fax a contact's PDF from Documents, after a last look at the file, the contact and the
 number. The Faxes page lists what was sent, with its state and a confirmation page to download,
 and the received faxes waiting to be filed to a contact or dismissed; their count shows in the
-nav. Optional: it needs a Sinch account.
+nav. The page also holds the list of numbers an AI assistant may fax: ones the owner has faxed or
+added. Optional: it needs a Sinch account.
 
 ## Work board (`board`, `0008_board`, `0023_board_issues`)
 
