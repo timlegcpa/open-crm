@@ -235,6 +235,15 @@ const SERVER_FUNCTIONS = [
   'mcp_delete_esign_draft(uuid,uuid,integer,uuid,text,text)',
   'mcp_claim_esign_resend(uuid,uuid,uuid)',
   'mcp_release_esign_resend(uuid,timestamp with time zone,timestamp with time zone)',
+  // 0023_board_issues.
+  'mcp_lock_open_card(uuid)',
+  'mcp_list_card_issues(uuid,uuid,text,text)',
+  'mcp_create_card_issue(uuid,text,text,text,date,text,uuid,text,text)',
+  'mcp_update_card_issue(uuid,jsonb,uuid,text,text)',
+  'mcp_delete_card_issue(uuid,uuid,uuid,text,text)',
+  'mcp_set_work_item_archived(uuid,boolean,uuid,text,text)',
+  // 0024_mcp_delete_contact.
+  'mcp_delete_contact_check(uuid,text,uuid,uuid,text,text)',
 ];
 const OWNER_FUNCTIONS = ['mcp_list_grants()', 'mcp_revoke_grant(uuid)'];
 

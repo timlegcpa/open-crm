@@ -44,13 +44,14 @@ const CHIP =
 const stop = (e: SyntheticEvent) => e.stopPropagation();
 const STOP = { onClick: stop, onPointerDown: stop, onKeyDown: stop };
 
+type DueItem = Pick<WorkItem, 'due_date' | 'stage'>;
 type ChipItem = Pick<WorkItem, 'priority' | 'due_date' | 'stage' | 'work_item_type'>;
 
 function typeLabel(key: string, types: ReadonlyMap<string, WorkItemType>): string {
   return types.get(key)?.label ?? key;
 }
 
-function DueFace({ item, today }: { item: ChipItem; today: string }) {
+function DueFace({ item, today }: { item: DueItem; today: string }) {
   const due = workItemDue(item, today);
   return (
     <span className={cn('inline-flex items-center gap-1', due ? DUE_TONE[due.state] : 'text-muted-foreground')}>
@@ -142,7 +143,7 @@ function TypeChip({
   );
 }
 
-function PriorityChip({
+export function PriorityChip({
   priority,
   onChange,
   onOpen,
@@ -185,13 +186,13 @@ function addDays(iso: string, days: number): string {
   return toISODate(d);
 }
 
-function DueChip({
+export function DueChip({
   item,
   today,
   onChange,
   onOpen,
 }: {
-  item: ChipItem;
+  item: DueItem;
   today: string;
   onChange: (dueDate: string | null) => void;
   onOpen?: () => void;

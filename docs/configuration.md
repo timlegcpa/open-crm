@@ -20,6 +20,56 @@ places:
 | `VITE_SUPABASE_URL` | Yes | The project URL, `https://<ref>.supabase.co` (Project Settings, API). Written by `dev:bootstrap`. | The app cannot start. `schedules:install` also reads it. |
 | `VITE_SUPABASE_ANON_KEY` | Yes | The anon (publishable) key. Written by `dev:bootstrap`. Never the service role key. | The app cannot start. |
 | `VITE_SITE_URL` | For the AI connector | The site's public address, the same value as `SITE_URL`. Read only by the build. | `npm run build` does not write `dist/.well-known/oauth-authorization-server`, so an AI assistant cannot find the connector's sign-in. Everything else works. |
+| `VITE_DROPBOX_APP_KEY` | No | A Dropbox app's key, for "From Dropbox" on the portal's uploads. | No Dropbox button, and nothing of Dropbox's loads. |
+| `VITE_GOOGLE_PICKER_API_KEY` | No | A Google API key, for "From Google Drive" on the portal's uploads. | No Google Drive button, and nothing of Google's loads. All three Google values are needed. |
+| `VITE_GOOGLE_OAUTH_CLIENT_ID` | No | The OAuth client id (web application) from the same Google Cloud project. | As above. |
+| `VITE_GOOGLE_PROJECT_NUMBER` | No | That project's number (not its id). | As above. |
+
+### Files from Dropbox and Google Drive
+
+A client can bring files into their portal Documents page, or into a request's document item,
+from their own Dropbox or Google Drive. Each provider is separate and optional. The client picks
+in the provider's own window; the browser downloads copies and uploads them like any other file,
+through the same type, size and content checks. Your server never sees the client's Dropbox or
+Google account, and no access to it is kept. If the client signs out, or the portal signs them
+out, during a pick, Google's window closes, anything still downloading stops, and the approval they
+gave Google is withdrawn (they approve it again next time). Dropbox's own window may stay open, but
+what is chosen in it is ignored. A provider's script loads when its button is
+pressed, never before, and only in the portal.
+
+**Dropbox.** Create an app in the Dropbox App Console, add your site's domain under
+"Chooser / Saver / Embedder domains", and put the app key in `VITE_DROPBOX_APP_KEY`.
+
+**Google Drive.** In one Google Cloud project:
+
+1. Enable the Google Picker API and the Google Drive API.
+2. Create an API key, restricted to your site's address and to the Picker API, for
+   `VITE_GOOGLE_PICKER_API_KEY`.
+3. Set up the OAuth consent screen with the `drive.file` scope (it reaches only the files the
+   client picks), and publish it: in testing mode only listed test users can sign in.
+4. Create an OAuth client of type "Web application" with your site's address as an authorized
+   JavaScript origin, for `VITE_GOOGLE_OAUTH_CLIENT_ID`.
+5. Put the project number (on the project's dashboard) in `VITE_GOOGLE_PROJECT_NUMBER`.
+
+These values are built into the site and visible to anyone, which is why the restrictions above
+matter. Rebuild and redeploy the site after a change.
+
+**Content-Security-Policy.** Nothing here is needed for a policy that only sets
+`frame-ancestors`. If yours limits scripts, connections or frames, add these sources for the
+providers you turned on:
+
+| Directive | Dropbox | Google Drive |
+| --- | --- | --- |
+| `script-src` | `https://www.dropbox.com/static/api/2/dropins.js` | `https://accounts.google.com/gsi/` `https://apis.google.com/js/api.js` `https://apis.google.com/_/scs/` |
+| `connect-src` | `https://*.dropboxusercontent.com` | `https://www.googleapis.com/drive/v3/files/` `https://accounts.google.com/gsi/` |
+| `frame-src` | none | `https://docs.google.com` `https://accounts.google.com/gsi/` |
+| `style-src` | none | `'unsafe-inline'` `https://accounts.google.com/gsi/style` |
+
+A policy belongs to the page as it was first loaded, and the app moves between pages without
+loading a new one. If you send a different policy per path, someone who signs in at `/` and
+lands in the portal still has the policy of `/`, so send these sources for the whole site.
+Do not send `Cross-Origin-Opener-Policy: same-origin`: it cuts the page off from the provider's
+window, and the pick never comes back. Use `same-origin-allow-popups`.
 
 ## Edge function secrets
 

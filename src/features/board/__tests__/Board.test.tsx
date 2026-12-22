@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BoardStage, WorkItem, WorkItemType } from '../api';
+import type { WorkItemIssue } from '../lib/issues';
 
 // The board's own wiring, with its reads and writes stubbed: the network and the database
 // rules are the db suite's; here it is what the board does with a slow or failed answer.
@@ -9,6 +10,10 @@ const h = vi.hoisted(() => ({
   history: { status: 'success' as 'pending' | 'error' | 'success', refetch: vi.fn() },
   laneLimit: null as number | null,
   addNote: vi.fn(),
+  issues: { status: 'success' as 'pending' | 'error' | 'success', rows: [] as unknown[], refetch: vi.fn() },
+  createIssue: vi.fn(),
+  updateIssue: vi.fn(),
+  deleteIssue: vi.fn(),
   reorder: vi.fn(),
   toast: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }),
 }));
@@ -19,6 +24,9 @@ vi.mock('../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api')>()),
   addWorkItemNote: h.addNote,
   reorderLane: h.reorder,
+  createIssue: h.createIssue,
+  updateIssue: h.updateIssue,
+  deleteIssue: h.deleteIssue,
 }));
 
 // The real bound is 2,000 (board.test.ts pins it to the SQL); a small stand-in keeps the
@@ -46,6 +54,7 @@ vi.mock('../hooks', async () => {
   return {
     useBoardStages: () => ({ rows, columns, query: { data: stages } }),
     useWorkItemTypes: () => ({ rows: typeRows, query: { data: types } }),
+    useBoardIssues: () => ({ data: h.issues.status === 'success' ? h.issues.rows : undefined, status: h.issues.status, refetch: h.issues.refetch }),
     useBoardHistory: () => ({
       data: h.history.status === 'success' ? [] : undefined,
       status: h.history.status,
@@ -96,6 +105,9 @@ function deferred() {
 beforeEach(() => {
   vi.clearAllMocks();
   h.history.status = 'success';
+  h.issues.status = 'success';
+  h.issues.rows = [];
+  for (const write of [h.createIssue, h.updateIssue, h.deleteIssue]) write.mockResolvedValue(undefined);
   h.laneLimit = null;
   h.reorder.mockResolvedValue(undefined);
 });
@@ -122,7 +134,7 @@ describe('a lane sort and the lane limit', () => {
   });
 });
 
-describe('the history dialog', () => {
+describe('the history in the card panel', () => {
   it('says the history read failed, offers a retry, and never claims the card has no history', () => {
     h.history.status = 'error';
     renderBoard('a');
@@ -172,6 +184,16 @@ describe('the note composer', () => {
     expect(note().value).toBe('Draft for b');
   });
 
+  it('a draft typed for one card is never shown under another', () => {
+    const { open } = renderBoard('a');
+    type('Meant for a');
+    fireEvent.change(screen.getByLabelText('New issue'), { target: { value: 'Issue for a' } });
+    open('b');
+    expect(screen.getByRole('dialog', { name: 'Card b' })).toBeInTheDocument();
+    expect(note().value).toBe('');
+    expect(screen.getByLabelText('New issue')).toHaveValue('');
+  });
+
   it('a slow save leaves a newer draft on the same card alone', async () => {
     const save = deferred();
     h.addNote.mockReturnValue(save.promise);
@@ -181,5 +203,89 @@ describe('the note composer', () => {
     type('Called back, left a voicemail');
     await act(async () => save.resolve());
     expect(note().value).toBe('Called back, left a voicemail');
+  });
+});
+
+describe('the card panel', () => {
+  const issue = (id: string, over: Partial<WorkItemIssue> = {}): WorkItemIssue => ({
+    id, work_item_id: 'a', title: `Issue ${id}`, status: 'todo', priority: 'normal', due_date: null, notes: null, completed_at: null, created_at: `2026-09-0${id}T00:00:00Z`, ...over,
+  });
+  const menu = (name: string) => fireEvent.keyDown(screen.getByRole('button', { name }), { key: 'Enter' });
+
+  it('shows each card its own progress, canceled issues on neither side', () => {
+    h.issues.rows = [issue('1', { status: 'done' }), issue('2'), issue('3', { status: 'canceled' }), issue('4', { work_item_id: 'b', status: 'canceled' })];
+    renderBoard();
+    expect(screen.getByRole('button', { name: 'Card a, 1 of 2 issues done' })).toHaveTextContent('1/2');
+    expect(screen.getByRole('button', { name: 'Card b' })).toBeInTheDocument();
+  });
+
+  it('opens on a click, switches to the next card clicked, and Escape closes it back onto the card', async () => {
+    h.issues.rows = [issue('1'), issue('2', { work_item_id: 'b' })];
+    renderBoard();
+    fireEvent.click(screen.getByRole('button', { name: /^Card a,/ }));
+    expect(within(screen.getByRole('dialog', { name: 'Card a' })).getByText('Issue 1')).toBeInTheDocument();
+    const b = screen.getByRole('button', { name: /^Card b,/ });
+    b.focus();
+    fireEvent.click(b);
+    expect(within(screen.getByRole('dialog', { name: 'Card b' })).getByText('Issue 2')).toBeInTheDocument();
+    expect(screen.queryByText('Issue 1')).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    await waitFor(() => expect(b).toHaveFocus());
+  });
+
+  it('adds an issue to the open card and clears the line only once it saved', async () => {
+    renderBoard('a');
+    const line = screen.getByLabelText('New issue') as HTMLInputElement;
+    expect(screen.getByRole('button', { name: 'Add issue' })).toBeDisabled();
+    h.createIssue.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.change(line, { target: { value: '  Collect the signed copy ' } });
+    fireEvent.submit(line.closest('form')!);
+    await waitFor(() => expect(h.toast.error).toHaveBeenCalled());
+    expect(line.value).toBe('  Collect the signed copy ');
+    fireEvent.submit(line.closest('form')!);
+    await waitFor(() => expect(line.value).toBe(''));
+    expect(h.createIssue).toHaveBeenLastCalledWith({ work_item_id: 'a', title: 'Collect the signed copy' });
+  });
+
+  it('changes status and priority in place, edits title and notes, and Escape in the editor leaves the panel open', async () => {
+    h.issues.rows = [issue('1', { notes: 'Old notes' })];
+    renderBoard('a');
+    menu('Issue 1: To do. Change status');
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Done' }));
+    await waitFor(() => expect(h.updateIssue).toHaveBeenCalledWith('1', { status: 'done' }));
+
+    menu('Issue 1: actions');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit title and notes' }));
+    fireEvent.keyDown(await screen.findByLabelText('Title'), { key: 'Escape' });
+    expect(screen.queryByLabelText('Title')).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Card a' })).toBeInTheDocument();
+
+    menu('Issue 1: actions');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit title and notes' }));
+    fireEvent.change(await screen.findByLabelText('Title'), { target: { value: 'Renamed' } });
+    fireEvent.change(screen.getByLabelText('Notes'), { target: { value: ' ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save issue' }));
+    await waitFor(() => expect(h.updateIssue).toHaveBeenCalledWith('1', { title: 'Renamed', notes: null }));
+    await waitFor(() => expect(screen.queryByLabelText('Title')).toBeNull());
+  });
+
+  it('deletes an issue only after asking', async () => {
+    h.issues.rows = [issue('1')];
+    renderBoard('a');
+    menu('Issue 1: actions');
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Delete' }));
+    expect(h.deleteIssue).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete issue' }));
+    await waitFor(() => expect(h.deleteIssue).toHaveBeenCalledWith('1'));
+  });
+
+  it('says the issues did not load instead of calling the card empty, and claims no progress', () => {
+    h.issues.status = 'error';
+    renderBoard('a');
+    expect(screen.getByRole('alert')).toHaveTextContent("Could not load this card's issues.");
+    expect(screen.queryByText(/No issues yet/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Reload issues' }));
+    expect(h.issues.refetch).toHaveBeenCalledTimes(1);
   });
 });

@@ -292,6 +292,10 @@ the owner's change, on the contact's record.
 | `set_request_reminders` | Pauses or resumes one request's reminders. |
 | `list_board` | The board's cards, with each lane's name. |
 | `create_work_item`, `update_work_item`, `move_work_item`, `add_work_item_note` | Board cards: add, edit, move with a reason, note. |
+| `list_card_issues`, `create_card_issue`, `update_card_issue` | The issues inside a card: read, add, edit. |
+| `delete_card_issue` | Deletes one issue. Go-ahead. |
+| `archive_board_card` | Takes a card off the board, or puts it back. |
+| `delete_contact` | Deletes a contact and their record, with the exact name sent back; at most 10 in 24 hours, and you are emailed each time. Stored files stay. Go-ahead. |
 
 ### Content-Security-Policy reports
 
@@ -306,6 +310,9 @@ Reporting-Endpoints: csp-endpoint="https://<your-project-ref>.supabase.co/functi
 The `csp-report` function drops every report until `SITE_URL` names the site. It stores at
 most 500 reports an hour across everyone and keeps them 30 days, in the
 `csp_violation_reports` table.
+
+A policy that limits scripts, connections or frames needs a few more sources if you offer
+[files from Dropbox and Google Drive](docs/configuration.md#files-from-dropbox-and-google-drive).
 
 ## Schedules
 

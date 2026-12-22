@@ -10,6 +10,7 @@
 export * from './audit.ts';
 export * from './auth.ts';
 export * from './config.ts';
+export * from './contact-delete.ts';
 export * from './crypto.ts';
 export * from './email-layout.ts';
 export * from './handler.ts';

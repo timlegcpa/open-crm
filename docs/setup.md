@@ -165,7 +165,9 @@ and serve `dist/` from any static host. The host must:
 - serve `index.html` for every path it has no file for (an SPA fallback), so links like
   `/sign`, `/invite`, `/start` and `/unsubscribe` open;
 - serve over HTTPS;
-- send `Content-Security-Policy: frame-ancestors 'none'` (or `X-Frame-Options: DENY`);
+- send `Content-Security-Policy: frame-ancestors 'none'` (or `X-Frame-Options: DENY`); a policy
+  that also limits scripts needs a few more sources if you offer
+  [files from Dropbox and Google Drive](configuration.md#files-from-dropbox-and-google-drive);
 - for the AI connector, serve `dist/.well-known/oauth-authorization-server` as
   `application/json`.
 

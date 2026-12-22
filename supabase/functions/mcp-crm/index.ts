@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { supabaseClients } from '../_shared/auth.ts';
 import { loadConfig } from '../_shared/config.ts';
+import { createContactDeleteOps } from '../_shared/contact-delete.ts';
 import { createOrgLoader } from '../_shared/organization.ts';
 import { createOutbound, readOutboundEnv } from '../_shared/outbound.ts';
 import { loadOwnerEmail } from '../_shared/owner.ts';
@@ -38,6 +39,7 @@ Deno.serve(
         return new Uint8Array(await data.arrayBuffer());
       },
     }),
+    contactDelete: createContactDeleteOps(service),
     orgName: async () => (await org.load()).displayName,
     // The review-token key derives from the service-role key, which a connector never
     // holds, so a bearer cannot mint a token for content it did not read.

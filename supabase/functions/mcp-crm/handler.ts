@@ -27,6 +27,7 @@
 //      request. Batches run serially and each element can cost a database round trip, so
 //      an uncapped batch would turn one request into any number of writes.
 
+import type { ContactDeleteOps } from '../_shared/contact-delete.ts';
 import { createHandler, HttpError, REFUSALS, type RequestContext } from '../_shared/handler.ts';
 import { bearerToken, json as jsonResponse } from '../_shared/http.ts';
 import type { Logger, LogSink } from '../_shared/log.ts';
@@ -60,6 +61,8 @@ export interface McpCrmDeps {
   db: ToolDb;
   /** The answer key and Storage, for the tools that need them (createPrivilegedOps in index.ts). */
   privileged: PrivilegedOps;
+  /** The contact delete's steps, for delete_contact (createContactDeleteOps in index.ts). */
+  contactDelete: ContactDeleteOps;
   /** org_profile.display_name, for the metadata's resource_name. */
   orgName(): Promise<string>;
   /** Mints and verifies the request tools' review tokens (createReviewSigner over a server secret). */
@@ -179,7 +182,7 @@ export function createMcpCrmEndpoints(deps: McpCrmDeps) {
           return data as Vocabulary;
         })());
       const ctx = {
-        db: deps.db, privileged: deps.privileged, actor: grant.actor, ip, userAgent, vocabulary, budget: { sends: 0, files: 0 },
+        db: deps.db, privileged: deps.privileged, contactDelete: deps.contactDelete, actor: grant.actor, ip, userAgent, vocabulary, budget: { sends: 0, files: 0 },
         review: deps.review, outward: deps.outward, esign: deps.esign, log, sleep: deps.sleep,
       };
       let toolCalls = 0;

@@ -48,6 +48,17 @@ export interface Receipt {
   key: string;
 }
 
+/** What the owner is told when the connector deletes a contact. Counts under fixed labels, never a title or a file name. */
+export interface ContactDeletedNotice {
+  /** The name the delete was confirmed with. The contact may have typed it: it goes in as text. */
+  name: string;
+  /** What went with the contact, as "12 documents". */
+  removed: readonly string[];
+  /** What stays, in sentences. */
+  kept: readonly string[];
+  key: string;
+}
+
 export interface RequestOutward {
   send(input: { listId: string; actor: string; version: number; email: string }, log: Logger): Promise<OutwardSend>;
   remind(
@@ -56,6 +67,8 @@ export interface RequestOutward {
   ): Promise<OutwardRemind & { reminderCount?: number }>;
   /** The owner's copy of what went out, as the provider answered: 'unknown' when its answer was lost. */
   receipt(receipt: Receipt): Promise<OwnerCopy>;
+  /** The owner's notice that the connector deleted a contact. */
+  contactDeleted(notice: ContactDeletedNotice): Promise<OwnerCopy>;
   /** An out-of-band note to the owner (an outward act whose audit row could not be written). */
   alert(subject: string, lines: readonly string[], key: string): Promise<boolean>;
 }
@@ -117,6 +130,18 @@ export function createRequestOutward(deps: {
       blocks.push({ kind: 'note', text: 'You get this copy for everything an AI assistant connected to your CRM emails a client.' });
       const subject = `${r.action === 'sent' ? 'Sent by your AI assistant' : 'Reminder sent by your AI assistant'}: ${oneLine(r.title)}`;
       return toOwner(subject, { preheader: 'A copy of what went out.', blocks }, r.key);
+    },
+
+    contactDeleted(n) {
+      const blocks: EmailContent['blocks'][number][] = [
+        { kind: 'heading', text: 'Your AI assistant deleted a contact' },
+        { kind: 'paragraph', text: `Contact: ${oneLine(n.name)}` },
+        { kind: 'paragraph', text: n.removed.length > 0 ? 'Deleted with the contact:' : 'Nothing else was on the record.' },
+      ];
+      if (n.removed.length > 0) blocks.push({ kind: 'list', items: [...n.removed] });
+      for (const text of n.kept) blocks.push({ kind: 'paragraph', text });
+      blocks.push({ kind: 'note', text: 'A deleted contact cannot be brought back from the CRM. If you did not ask for this, disconnect the assistant under Settings, AI connector, and restore from a backup.' });
+      return toOwner('Your AI assistant deleted a contact', { preheader: 'A contact was deleted.', blocks }, n.key);
     },
 
     async alert(subject, lines, key) {

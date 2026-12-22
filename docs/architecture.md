@@ -179,6 +179,8 @@ test harness:
 | `0016_small` | Deactivating a portal account expires the contact's pending start links in the same transaction. |
 | `0017_crm_full_access` | Notes that can be corrected and deleted (never relabelled), the database half of changing a portal sign-in email, and the AI connector's whole-record, quote-accept, note, sign-in email, answer and document tools, with the consent version moved to 3. |
 | `0020_mcp_esign` | Who made an envelope (the owner or the AI connector), which stored document a connector draft came from, the hourly limit on resent links, and the audited functions behind the connector's e-sign tools. |
+| `0023_board_issues` | Issues inside a board card, the owner's setting for how long a card stays in Done, and the AI connector's issue and archive tools. |
+| `0024_mcp_delete_contact` | The check around the AI connector's contact delete: the exact name, the cap of 10 in 24 hours, and the count of what goes. The delete itself is `_shared/contact-delete.ts`, shared with the owner's. |
 
 Every migration states the schema's rules in its header, and
 `src/__tests__/db/invariants.test.ts` checks the migrated catalog against them (row-level

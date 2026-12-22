@@ -17,15 +17,65 @@ test.describe('client portal', () => {
     expect(mock.calls.filter((c) => c.kind === 'rest' && c.url.includes('contact_id=eq.') && !c.url.includes(ID.ada))).toEqual([]);
   });
 
-  test('documents: what was shared with the client and what they uploaded', async ({ page, mock }) => {
+  test('documents: the explorer fills the window, opens folders, previews beside the list and resizes', async ({ page, mock }) => {
     await signIn(page, mock, 'client');
     await page.goto('/portal/documents');
     await expect(page.getByRole('heading', { name: 'Documents', level: 1 })).toBeVisible();
     const main = page.getByRole('main');
-    await expect(main.getByText('Shared with you')).toBeVisible();
-    await expect(main.getByText('Agreements')).toBeVisible();
-    await expect(main.getByText('Your uploads')).toBeVisible();
-    await expect(main.getByText('Company registration')).toBeVisible();
+    const tree = main.getByRole('navigation', { name: 'Folders' });
+    await expect(tree.getByRole('button', { name: 'Shared with you', exact: true })).toBeVisible();
+
+    // It takes the window: nothing scrolls the page, and the panes reach past the old column.
+    const explorer = main.locator('[data-layout]');
+    const box = (await explorer.boundingBox())!;
+    const viewport = page.viewportSize()!;
+    expect(box.width).toBeGreaterThan(1100);
+    expect(box.y + box.height).toBeGreaterThan(viewport.height - 40);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight)).toBeLessThanOrEqual(0);
+
+    await tree.getByRole('button', { name: 'Agreements', exact: true }).click();
+    const row = main.getByRole('button', { name: 'Preview Service agreement.pdf' });
+    await row.click();
+    await expect(main.getByRole('button', { name: 'Close preview' })).toBeVisible();
+
+    // The divider answers the keyboard.
+    const divider = main.getByRole('separator', { name: 'Resize the folders' });
+    const before = (await tree.boundingBox())!.width;
+    await divider.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(async () => (await tree.boundingBox())!.width).toBeGreaterThan(before);
+
+    await tree.getByRole('button', { name: 'Your uploads', exact: true }).click();
+    await expect(main.getByRole('button', { name: 'Preview Company registration.pdf' })).toBeVisible();
+  });
+
+  test('documents on a phone: folders in a sheet, an upload that says it arrived, no sideways scroll', async ({ page, mock }) => {
+    await page.setViewportSize({ width: 375, height: 740 });
+    await signIn(page, mock, 'client');
+    await page.goto('/portal/documents');
+    const main = page.getByRole('main');
+    await main.getByRole('button', { name: /Shared with you/ }).click();
+    await main.getByRole('button', { name: 'Open folder Agreements' }).click();
+    await expect(main.getByText('Service agreement')).toBeVisible();
+    await expect(main.getByRole('heading', { name: 'Agreements' })).toBeFocused();
+
+    // No provider key is set, so there is no button for one and nothing of theirs loads.
+    await expect(main.getByRole('button', { name: /Dropbox|Google Drive/ })).toHaveCount(0);
+
+    await main.getByRole('button', { name: 'Folders' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Your uploads' }).click();
+    await main.getByLabel('Choose files to upload').setInputFiles({ name: 'Lease.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7\n%%EOF\n') });
+    await expect(main.getByRole('status')).toHaveText('1 file uploaded');
+    const sent = mock.callsTo('functions', 'encrypt-document');
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body!.toString('latin1')).toContain('name="held_by"\r\n\r\nclient');
+
+    await main.getByRole('button', { name: 'Preview Company registration.pdf' }).click();
+    const preview = page.getByRole('dialog', { name: 'Company registration.pdf' });
+    expect((await preview.boundingBox())!.width).toBe(375);
+    await preview.getByRole('button', { name: 'Close preview' }).click();
+    await expect(preview).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   });
 
   test('messages: the client reads the conversation and sends only ciphertext', async ({ page, mock }) => {

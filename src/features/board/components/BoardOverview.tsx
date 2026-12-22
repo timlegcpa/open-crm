@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { ClickRegion } from '@/components/ui/click-region';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { todayISODate } from '@/lib/format';
-import { boardOverview, STAGE_HINTS, type BoardColumn, type BoardColumns } from '../board';
+import { boardOverview, type BoardColumn, type BoardColumns } from '../board';
 import { stageTone } from '../stageTone';
 import { Figure } from './BoardFigures';
 
@@ -32,7 +32,7 @@ export function BoardOverview({
           <Figure dot="hsl(var(--muted-foreground))" label="Open" value={o.open} hint={`${o.total} on the board`} />
           <Figure dot="hsl(var(--destructive))" label="Overdue" value={o.overdue} hint="Open, past due" />
           <Figure dot="hsl(var(--warning))" label="Due soon" value={o.dueSoon} hint="Open, due within a week" />
-          <Figure dot="hsl(var(--success))" label="Done" value={o.done} hint={STAGE_HINTS.done} />
+          <Figure dot="hsl(var(--success))" label="Done" value={o.done} hint={board.find((c) => c.stage === 'done')?.hint ?? ''} />
         </div>
 
         <div className="grid gap-4 lg:grid-cols-3">

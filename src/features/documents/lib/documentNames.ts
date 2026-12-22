@@ -22,7 +22,7 @@ const FORMAT_CHAR = /\p{Cf}/u;
 const FORMAT_CHARS = /\p{Cf}/gu;
 
 /** The extension a saved file gets for each stored type; the first is the one appended. */
-const EXTENSIONS: Record<string, readonly string[]> = {
+export const TYPE_EXTENSIONS: Record<string, readonly string[]> = {
   'application/pdf': ['pdf'],
   'image/jpeg': ['jpg', 'jpeg'],
   'image/png': ['png'],
@@ -44,7 +44,7 @@ const EXTENSIONS: Record<string, readonly string[]> = {
  * Office refuses to run macros from. An unknown type saves as ".bin".
  */
 export function savedFileName(name: string, mimeType: string): string {
-  const allowed = EXTENSIONS[mimeType] ?? ['bin'];
+  const allowed = TYPE_EXTENSIONS[mimeType] ?? ['bin'];
   // eslint-disable-next-line no-control-regex -- removing control characters is the point
   let stem = name.replace(FORMAT_CHARS, '').replace(/[/\\\u0000-\u001f\u007f]/g, '_').trim();
   const dot = stem.lastIndexOf('.');

@@ -18,6 +18,9 @@ import { createSendEnvelopeHandler } from '../../../supabase/functions/esign-sen
 import { ALLOWED_ORIGIN, OWNER_ID } from './contract';
 import { createWorld, landsBeforeFirst, MemoryStorage, OWNER_EMAIL, pdfTools, PII_KEY, seedContact, seedDraft, SITE_URL, SUPABASE_URL, type World } from './esign-world';
 
+/** No tool here deletes a contact. */
+const noDelete = async (): Promise<never> => { throw new Error('unexpected contact delete'); };
+
 const TOKEN = 'mcpat_' + 't'.repeat(43);
 const DOCUMENT_KEY = Buffer.from('document-key-for-tests-012345678').toString('base64');
 
@@ -80,13 +83,14 @@ function deps(over: { db?: EsignDb; arm?: Partial<EsignArmDeps>; toolDb?: McpCrm
       },
     }),
     orgName: async () => 'Acme',
+    contactDelete: { begin: noDelete, deleteAuthUser: noDelete, finish: noDelete, expireStartLinks: noDelete, release: noDelete },
     limit: async () => 'allowed',
     review: createReviewSigner('test-review-secret-0123456789abcdef'),
     outward: {
       send: async () => { throw new Error('unexpected'); },
       remind: async () => { throw new Error('unexpected'); },
       receipt: async () => 'failed',
-      alert: async () => true,
+      contactDeleted: async () => { throw new Error('unexpected contactDeleted'); }, alert: async () => true,
     },
     esign: createEsignArm({
       db, storage: w.storage, pdf: lazyPdfTools, pages: createPageReader(pageLibraries, () => {}), loadOrg: w.loadOrg,

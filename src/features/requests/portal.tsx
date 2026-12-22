@@ -9,6 +9,8 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
 import { Textarea } from '@/components/ui/textarea';
+import { CloudPickButtons } from '@/features/documents/cloud/CloudPickButtons';
+import { validateUploadFiles } from '@/features/documents/lib/documentNames';
 import { links } from '@/features/links';
 import { getMyContact, portalKeys } from '@/features/portal/api';
 import { useAuth } from '@/lib/auth';
@@ -187,8 +189,8 @@ function RequestForm({ request, contactId, readOnly }: { request: RequestWithIte
               editable={editable && item.status !== 'reviewed'}
               track={track}
               onSaved={refresh}
-              upload={(file) =>
-                track(uploadToItem({ file, contactId, list: request, itemId: item.id, category: item.category, ensureListFolder }))
+              upload={(file, signal) =>
+                track(uploadToItem({ file, signal, contactId, list: request, itemId: item.id, category: item.category, ensureListFolder }))
               }
             />
           </li>
@@ -238,7 +240,7 @@ function ItemField({
   editable: boolean;
   track: Track;
   onSaved: () => Promise<unknown>;
-  upload: (file: File) => Promise<string>;
+  upload: (file: File, signal?: AbortSignal) => Promise<string>;
 }) {
   const Icon = KIND_ICONS[item.kind];
   const done = isItemFulfilled(item);
@@ -397,25 +399,33 @@ function DocumentField({
 }: {
   item: RequestItem;
   editable: boolean;
-  upload: (file: File) => Promise<string>;
+  upload: (file: File, signal?: AbortSignal) => Promise<string>;
   onSaved: () => Promise<unknown>;
   labelId: string;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(0);
-  const onFiles = async (files: FileList | null) => {
-    const list = Array.from(files ?? []);
+  // Every file comes through here, picked from the device or from a cloud drive, and meets
+  // the same checks as on the Documents page. The server runs them again.
+  // `signal` comes with a cloud pick: aborted when the account that picked is no longer signed in.
+  const onFiles = async (picked: File[], signal?: AbortSignal) => {
     if (input.current) input.current.value = '';
-    for (const file of list) {
+    const { accepted, rejected } = await validateUploadFiles(picked);
+    if (signal?.aborted) return;
+    for (const r of rejected) toast.error(`${r.file.name} was not uploaded: ${r.reason}.`);
+    if (accepted.length === 0) return;
+    for (const file of accepted) {
       setUploading((n) => n + 1);
       try {
-        await upload(file);
+        await upload(file, signal);
         toast.success(`Uploaded ${file.name}.`);
       } catch (err) {
+        if (signal?.aborted) return;
         toast.error(getErrorMessage(err, `${file.name} did not upload. Try again.`));
       } finally {
         setUploading((n) => n - 1);
       }
+      if (signal?.aborted) return;
     }
     await onSaved();
   };
@@ -440,13 +450,14 @@ function DocumentField({
             multiple
             className="sr-only"
             aria-labelledby={labelId}
-            onChange={(e) => void onFiles(e.target.files)}
+            onChange={(e) => void onFiles(Array.from(e.target.files ?? []))}
             tabIndex={-1}
           />
           <Button size="sm" variant="outline" onClick={() => input.current?.click()} disabled={uploading > 0}>
             {uploading > 0 ? <Loader2 className="animate-spin" aria-hidden /> : <Upload aria-hidden />}
             {uploading > 0 ? 'Uploading...' : files.length > 0 ? 'Upload another file' : 'Upload a file'}
           </Button>
+          <CloudPickButtons className="mt-2" onFiles={(picked, signal) => void onFiles(picked, signal)} disabled={uploading > 0} />
         </div>
       )}
     </div>

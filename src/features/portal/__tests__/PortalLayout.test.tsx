@@ -28,6 +28,8 @@ vi.mock('../api', () => ({
   getMyContact: () => h.contact,
 }));
 vi.mock('@/features/registry', () => ({
+  portalRoutes: [],
+  isBoundedPage: (pathname: string) => pathname === '/portal/documents',
   portalTabs: [
     { label: 'Home', icon: House, path: '/portal', order: 10, end: true },
     { label: 'Documents', icon: FileText, path: '/portal/documents', order: 20 },
