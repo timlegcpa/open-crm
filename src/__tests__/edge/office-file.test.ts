@@ -296,6 +296,36 @@ describe('what a plain outer file can bring with it', () => {
     await no(docx(link(`${RELS}/attachedTemplate`, 'https://example.com/t.dotm', '&#69;xternal')));
   });
 
+  it('refuses a document poured in, and an object that is not wholly recognised', async () => {
+    await no(docx(link(`${RELS}/aFChunk`, 'chunk.rtf', 'Internal')));
+    await no(docx(link(`${RELS}/subDocument`, 'https://example.com/a.docx')));
+    const equation = { 'Equation Native': new Uint8Array(50) };
+    await no(docx({ 'word/embeddings/o.bin': compoundFile({ 'PowerPoint Document': new Uint8Array(50) }) }));
+    await no(docx({ 'word/embeddings/o.bin': compoundFile({ ...equation, 'PowerPoint Document': new Uint8Array(50) }) }));
+    await no(docx({ 'word/embeddings/o.bin': compoundFile({ '\x01Ole': new Uint8Array(20) }) }));
+    await yes(docx({ 'word/embeddings/o.bin': compoundFile({ ...equation, '\x01Ole': new Uint8Array(20) }) }));
+    await no(docx({ 'word/embeddings/o.bin': compoundFile({ ...equation, '\x01Ole': new Uint8Array(20).fill(1, 4, 5) }) }));
+  });
+
+  it('refuses a picture or workbook on another machine by its network name', async () => {
+    for (const type of ['image', 'externalLinkPath']) {
+      for (const target of ['file://server/a', 'file:////server/a', '\\\\server\\a', '//server/a', '\\/server/a', '&#92;&#92;server/a', '%5c%5cserver/a']) {
+        await no(docx(link(`${RELS}/${type}`, target)));
+      }
+      for (const target of ['https://example.com/a?b=1&amp;c=2', 'file:///C:\\a.xlsx', 'Book 2.xlsx', '/Users/a/b.xlsx']) {
+        await yes(docx(link(`${RELS}/${type}`, target)));
+      }
+    }
+  });
+
+  it('counts everything it unpacks against one limit, across nested files', async () => {
+    const big = rels(`<Relationship Id="a" Type="t" Target="${'x'.repeat(1_000_000)}"/>`);
+    const many = (n: number) => docx(Object.fromEntries(Array.from({ length: n }, (_, i) => [`word/_rels/${i}.rels`, big])));
+    await yes(many(20));
+    await no(many(60));
+    await no(docx({ 'word/embeddings/a.docx': many(30), 'word/embeddings/b.docx': many(30) }));
+  });
+
   it('takes web links, linked pictures and the author\'s own template path', async () => {
     await yes(docx(link(`${RELS}/hyperlink`, 'https://example.com/?a=1&amp;b=2')));
     await yes(docx(link(`${RELS}/image`, 'https://example.com/a.png')));

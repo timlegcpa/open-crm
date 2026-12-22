@@ -119,6 +119,28 @@ describe('old Word files', () => {
     expect(await officeFileRefused(DOC, compoundFile({ WordDocument: patched(word, 2, [0x68, 0x00]) }))).toBe(true);
   });
 
+  it('refuses a template on another machine, and takes a local one', async () => {
+    const withTemplate = (template: string, table = '0Table') => {
+      const chars = (t: string) => [t.length & 0xFF, t.length >> 8, ...[...t].flatMap((c) => [c.charCodeAt(0), 0])];
+      const strings = [0xFF, 0xFF, 2, 0, 0, 0, ...chars('A title'), ...chars(template)];
+      const doc = new Uint8Array(Math.max(word.length, 5000));
+      doc.set(word);
+      doc.set([0, table === '1Table' ? 0x02 : 0], 10);
+      new DataView(doc.buffer).setUint32(410, 7, true);
+      new DataView(doc.buffer).setUint32(414, strings.length, true);
+      return compoundFile({ WordDocument: doc, [table]: new Uint8Array([...new Array(7).fill(0), ...strings]) });
+    };
+    for (const remote of ['https://example.com/t.dotm', '\\\\server\\t.dot', '//server/t.dot', 'file://server/t.dot', 'http:\\\\example.com\\t.dot']) {
+      for (const table of ['0Table', '1Table']) expect(await officeFileRefused(DOC, withTemplate(remote, table))).toBe(true);
+    }
+    for (const local of ['', 'Normal.dot', 'C:\\Templates\\Letter.dot']) expect(await officeFileRefused(DOC, withTemplate(local))).toBe(false);
+    // The table that says where the template is must be there to be read.
+    const doc = new Uint8Array(5000);
+    doc.set(word);
+    new DataView(doc.buffer).setUint32(414, 20, true);
+    expect(await officeFileRefused(DOC, compoundFile({ WordDocument: doc }))).toBe(true);
+  });
+
   it('refuses a file of the other kind, and a container that holds neither', async () => {
     expect(await officeFileRefused(DOC, plain)).toBe(true);
     expect(await officeFileRefused(XLS, compoundFile({ WordDocument: word }))).toBe(true);

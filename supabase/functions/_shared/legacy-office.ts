@@ -36,33 +36,62 @@ export function legacyOfficeRefused(mime: string, view: Uint8Array): boolean {
     const word = streams.filter((e) => e.name === 'WORDDOCUMENT');
     const excel = streams.filter((e) => e.name === 'WORKBOOK' || e.name === 'BOOK');
     if (!(mime === DOC ? word : mime === XLS ? excel : []).some((e) => file.top.has(e))) return true;
-    return !word.every((e) => plainWord(file.read(e))) || !excel.every((e) => plainWorkbook(file.read(e)));
+    return !word.every((e) => plainWord(file, e)) || !excel.every((e) => plainWorkbook(file.read(e)));
+  } catch {
+    return true;
+  }
+}
+
+/** What an embedded object may hold: its document or equation, and the streams that draw or describe it. */
+// deno-lint-ignore no-control-regex -- the format names its own streams with control characters
+const EMBEDDED_KNOWN = /^(worddocument|[01]table|data|workbook|book|equation native|\x01ole|\x01compobj|\x02olepres\d{3}|\x03(objinfo|eprint|meta|print|pic)|\x05(document)?summaryinformation)$/i;
+
+/**
+ * The same question of an object embedded in a newer Office file. It passes only when it
+ * is recognised whole: a plain Word or Excel document or an equation at its top, nothing
+ * in it of a kind not listed above, and no link to a file elsewhere.
+ */
+export function embeddedObjectRefused(view: Uint8Array): boolean {
+  try {
+    const file = readCompound(view);
+    const parts = file.entries.filter((e) => e.type !== 5);
+    if (!parts.every((e) => e.type === 2 && file.top.has(e) && EMBEDDED_KNOWN.test(e.name))) return true;
+    const named = (...names: string[]) => parts.filter((e) => names.includes(e.name));
+    const [word, excel] = [named('WORDDOCUMENT'), named('WORKBOOK', 'BOOK')];
+    if (word.length + excel.length + named('EQUATION NATIVE').length === 0) return true;
+    // [MS-OLEDS] OLEStream: the first flag says the object is a link, not a copy.
+    if (named('\x01OLE').some((e) => (reader(file.read(e)).u32(4) & 1) !== 0)) return true;
+    return !word.every((e) => plainWord(file, e)) || !excel.every((e) => plainWorkbook(file.read(e)));
   } catch {
     return true;
   }
 }
 
 /**
- * The same question of an object embedded in a newer Office file. It need not be a Word or
- * Excel document (an equation is not), but any it holds must be plain.
+ * A Word 97 or later document with no password ([MS-DOC] FibBase) whose template, which
+ * Word opens with it and which can bring macros, is not on another machine.
  */
-export function embeddedObjectRefused(view: Uint8Array): boolean {
-  try {
-    const file = readCompound(view);
-    if (file.entries.some((e) => REFUSED_NAMES.has(e.name))) return true;
-    const streams = file.entries.filter((e) => e.type === 2);
-    return !streams.filter((e) => e.name === 'WORDDOCUMENT').every((e) => plainWord(file.read(e)))
-      || !streams.filter((e) => e.name === 'WORKBOOK' || e.name === 'BOOK').every((e) => plainWorkbook(file.read(e)));
-  } catch {
-    return true;
-  }
-}
-
-/** A Word 97 or later document with no password ([MS-DOC] FibBase). */
-function plainWord(stream: Uint8Array): boolean {
-  const { u16 } = reader(stream);
-  const ENCRYPTED = 0x0100;
-  return u16(0) === 0xA5EC && u16(2) >= 0x00C0 && (u16(10) & ENCRYPTED) === 0;
+function plainWord(file: Compound, entry: Entry): boolean {
+  const stream = file.read(entry);
+  const { u16, u32 } = reader(stream);
+  const [ENCRYPTED, TABLE_1] = [0x0100, 0x0200];
+  if (u16(0) !== 0xA5EC || u16(2) < 0x00C0 || (u16(10) & ENCRYPTED) !== 0) return false;
+  // Where the associated strings are (FibRgFcLcb97 fcSttbfAssoc): a place and a length in the table stream.
+  const [at, length] = [u32(410), u32(414)];
+  if (length === 0) return true;
+  const name = (u16(10) & TABLE_1) !== 0 ? '1TABLE' : '0TABLE';
+  const tables = file.beside(entry).filter((e) => e.type === 2 && e.name === name);
+  if (tables.length !== 1) return false;
+  const table = file.read(tables[0]);
+  if (at + length > table.byteLength) return false;
+  const strings = reader(table.subarray(at, at + length));
+  if (strings.u16(0) !== 0xFFFF || strings.u16(4) !== 0) return false;
+  if (strings.u16(2) < 2) return true;
+  // The second string is the template.
+  const second = 6 + 2 + strings.u16(6) * 2;
+  let template = '';
+  for (let i = 0; i < strings.u16(second); i++) template += String.fromCharCode(strings.u16(second + 2 + i * 2));
+  return !/^\s*\/\/|[a-z]{2,}:\//i.test(template.replaceAll('\\', '/'));
 }
 
 /**
@@ -117,8 +146,17 @@ function reader(view: Uint8Array) {
 
 interface Entry { name: string; type: number; start: number; size: number; left: number; right: number; child: number }
 
-/** The directory of a compound file, what sits at its top level, and a way to read its streams. THROWS on anything malformed. */
-function readCompound(view: Uint8Array): { entries: Entry[]; top: Set<Entry>; read: (e: Entry) => Uint8Array } {
+interface Compound {
+  entries: Entry[];
+  /** What sits at its top level. */
+  top: Set<Entry>;
+  /** Everything in the same storage as an entry, itself included. */
+  beside: (e: Entry) => Entry[];
+  read: (e: Entry) => Uint8Array;
+}
+
+/** The directory of a compound file and a way to read its streams. THROWS on anything malformed. */
+function readCompound(view: Uint8Array): Compound {
   const { u16, u32 } = reader(view);
   const bad = (): never => { throw new Error('not a plain compound file'); };
   const END = 0xFFFFFFFE;
@@ -186,16 +224,24 @@ function readCompound(view: Uint8Array): { entries: Entry[]; top: Set<Entry>; re
   }
   const root = slots[0] ?? bad();
 
-  // What the root holds: its child, and everything beside that one.
-  const top = new Set<Entry>();
-  for (const waiting = [root.child]; waiting.length > 0; ) {
-    const at = waiting.pop()!;
-    if (at === NONE) continue;
-    const entry = slots[at] ?? bad();
-    if (top.has(entry)) bad();
-    top.add(entry);
-    waiting.push(entry.left, entry.right);
-  }
+  // What each storage holds: its child, and everything beside that one. An entry two
+  // places claim is a file made to be read two ways, and would make this walk long.
+  const home = new Map<Entry, Set<Entry>>();
+  const contents = (storage: Entry): Set<Entry> => {
+    const held = new Set<Entry>();
+    for (const waiting = [storage.child]; waiting.length > 0; ) {
+      const at = waiting.pop()!;
+      if (at === NONE) continue;
+      const entry = slots[at] ?? bad();
+      if (home.has(entry)) bad();
+      home.set(entry, held);
+      held.add(entry);
+      waiting.push(entry.left, entry.right);
+    }
+    return held;
+  };
+  const top = contents(root);
+  for (const slot of slots) if (slot?.type === 1) contents(slot);
 
   // Streams under 4 KB are packed into 64-byte pieces of the root entry's own stream.
   // They lie inside bytes already paid for, so they are held to a budget of their own.
@@ -218,6 +264,7 @@ function readCompound(view: Uint8Array): { entries: Entry[]; top: Set<Entry>; re
   return {
     entries: slots.filter((e) => e !== null),
     top,
+    beside: (e) => [...(home.get(e) ?? bad())],
     read: (e) => {
       const bytes = e.size < MINI_CUTOFF ? miniChain(e.start) : chain(e.start);
       return bytes.byteLength >= e.size ? bytes.subarray(0, e.size) : bad();

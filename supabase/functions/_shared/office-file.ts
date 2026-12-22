@@ -18,23 +18,24 @@ const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
  */
 export async function officeFileRefused(mime: string, bytes: ArrayBuffer | Uint8Array): Promise<boolean> {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  return await refused(mime, view, { bytes: MAX_EMBEDDED_BYTES }, 0);
+  return await refused(mime, view, { bytes: MAX_INFLATED_BYTES, entries: MAX_ENTRIES }, 0);
 }
 
-/** Most entries a package may list, bytes of embedded files read in all, and files within files. */
+/** What one upload may cost, embedded files included: entries looked at, bytes unpacked, files within files. */
+interface Budget { bytes: number; entries: number }
 const MAX_ENTRIES = 10_000;
-const MAX_EMBEDDED_BYTES = 50 * 1024 * 1024;
+const MAX_INFLATED_BYTES = 50 * 1024 * 1024;
 const MAX_DEPTH = 3;
 const MAX_XML_BYTES = 1024 * 1024;
 
-async function refused(mime: string, view: Uint8Array, budget: { bytes: number }, depth: number): Promise<boolean> {
+async function refused(mime: string, view: Uint8Array, budget: Budget, depth: number): Promise<boolean> {
   if ((mime === DOCX || mime === XLSX) && !isOfficePackage(mime, view)) return true;
-  if (await containsMacros(mime, view)) return true;
+  if (await containsMacros(mime, view, budget)) return true;
   if (mime !== DOCX && mime !== XLSX) return false;
   const entries = zipEntries(view);
-  if (!entries || entries.length > MAX_ENTRIES) return true;
+  if (!entries || (budget.entries -= entries.length) < 0) return true;
   for (const entry of entries) {
-    if (/\.rels$/i.test(entry.name) && (await loadsRemoteContent(view, entry))) return true;
+    if (/\.rels$/i.test(entry.name) && (await loadsOtherContent(view, entry, budget))) return true;
     if (await embeddedRefused(view, entry, budget, depth)) return true;
   }
   return false;
@@ -45,32 +46,40 @@ async function refused(mime: string, view: Uint8Array, budget: { bytes: number }
  * first bytes, never its name: opening the outer file offers the inner one just the same.
  * A chart's own plain workbook passes; any other kind of package does not.
  */
-async function embeddedRefused(view: Uint8Array, entry: ZipEntry, budget: { bytes: number }, depth: number): Promise<boolean> {
+async function embeddedRefused(view: Uint8Array, entry: ZipEntry, budget: Budget, depth: number): Promise<boolean> {
   const head = await zipEntryHead(view, entry);
   if (!head) return true;
   const starts = (sig: number[]) => sig.every((b, i) => head[i] === b);
   const zip = starts([0x50, 0x4b, 0x03, 0x04]);
   if (!zip && !starts([0xd0, 0xcf, 0x11, 0xe0])) return false;
   if (depth >= MAX_DEPTH) return true;
-  const inner = await zipEntryBytes(view, entry, budget.bytes);
+  const inner = await spend(view, entry, budget.bytes, budget);
   if (!inner) return true;
-  budget.bytes -= inner.byteLength;
   if (!zip) return embeddedObjectRefused(inner);
   return (await refused(isOfficePackage(DOCX, inner) ? DOCX : XLSX, inner, budget, depth + 1));
 }
 
-/** Links Office follows only when a person clicks, or that carry no code: a web link, a linked picture, another workbook's values. */
-const PASSIVE_LINK = /\/(hyperlink|image|externallinkpath|xlpathmissing|xlstartup|xlalternatestartup|xllibrary)$/;
+/** Followed only when a person clicks it. */
+const HYPERLINK = /\/hyperlink$/;
+/** Loaded with the file but holding no code: a linked picture, another workbook's values. */
+const LINKED_DATA = /\/(image|externallinkpath|xlpathmissing|xlstartup|xlalternatestartup|xllibrary)$/;
+/** Another whole document poured into this one as it opens, in whatever format it likes. */
+const POURED_IN = /\/(afchunk|subdocument)$/;
 /** A path on the reader's own drive: Word records the author's template this way in ordinary files. */
 const LOCAL_TARGET = /^file:\/\/\/[a-z]:/;
+/**
+ * Where linked data may be: the web, the reader's own drive, or beside the file. Never
+ * another machine by its network name, which would hand it the reader's sign-in.
+ */
+const DATA_TARGET = /^(https?:\/\/|file:\/\/\/[a-z]:|[a-z]:[\\/]|\/?[^\\/:&%][^\\:&]*$)/;
 
 /**
- * Whether a relationships part names something elsewhere that Office loads by itself, such
- * as a template, which can bring macros the file does not hold. Read only in the shape
+ * Whether a relationships part has Office load something this check never sees: a
+ * template or object elsewhere, or a document in another format poured in. Read only in the shape
  * Office writes; an unreadable part answers true.
  */
-async function loadsRemoteContent(view: Uint8Array, entry: ZipEntry): Promise<boolean> {
-  const xml = await zipEntryBytes(view, entry, MAX_XML_BYTES);
+async function loadsOtherContent(view: Uint8Array, entry: ZipEntry, budget: Budget): Promise<boolean> {
+  const xml = await spend(view, entry, MAX_XML_BYTES, budget);
   const text = xml ? utf8Xml(xml)?.toLowerCase() : null;
   if (!text || LONG_GAP.test(text) || !RELATIONSHIP_LIST.test(text)) return true;
   for (const [tag] of text.matchAll(RELATIONSHIP_TAG)) {
@@ -80,7 +89,9 @@ async function loadsRemoteContent(view: Uint8Array, entry: ZipEntry): Promise<bo
     const type = attrs.get('type') ?? '';
     // A character reference could spell a word this reads otherwise.
     if (mode.includes('&') || type.includes('&')) return true;
-    if (mode !== 'internal' && !PASSIVE_LINK.test(type) && !LOCAL_TARGET.test(attrs.get('target') ?? '')) return true;
+    if (POURED_IN.test(type)) return true;
+    if (mode === 'internal' || HYPERLINK.test(type)) continue;
+    if (!(LINKED_DATA.test(type) ? DATA_TARGET : LOCAL_TARGET).test(attrs.get('target') ?? '')) return true;
   }
   return false;
 }
@@ -133,7 +144,7 @@ const MAIN_PART_TYPE: Record<string, string> = {
  * own kind (a Word document's, a workbook's) must be present, as in every real
  * .docx and .xlsx. Any other type answers false.
  */
-async function containsMacros(mime: string, bytes: ArrayBuffer | Uint8Array): Promise<boolean> {
+async function containsMacros(mime: string, bytes: ArrayBuffer | Uint8Array, budget: Budget): Promise<boolean> {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   if (mime === 'application/msword' || mime === 'application/vnd.ms-excel') return legacyOfficeRefused(mime, view);
   if (mime !== DOCX && mime !== XLSX) return false;
@@ -141,7 +152,7 @@ async function containsMacros(mime: string, bytes: ArrayBuffer | Uint8Array): Pr
   if (!entries) return true;
   if (entries.some((e) => /(^|\/)vbaProject\.bin$/i.test(e.name) || /(^|\/)macrosheets\//i.test(e.name))) return true;
   const types = entries.find((e) => e.name.toLowerCase() === CONTENT_TYPES);
-  const xml = types ? await zipEntryBytes(view, types, MAX_XML_BYTES) : null;
+  const xml = types ? await spend(view, types, MAX_XML_BYTES, budget) : null;
   const text = xml ? plainUtf8Xml(xml)?.toLowerCase() : null;
   if (!text) return true;
 
@@ -311,6 +322,13 @@ function zipEntries(view: Uint8Array): ZipEntry[] | null {
   } catch {
     return null;
   }
+}
+
+/** `zipEntryBytes`, paid for out of the upload's budget. */
+async function spend(view: Uint8Array, entry: ZipEntry, max: number, budget: Budget): Promise<Uint8Array | null> {
+  const bytes = await zipEntryBytes(view, entry, Math.min(max, budget.bytes));
+  if (bytes) budget.bytes -= bytes.byteLength;
+  return bytes;
 }
 
 /** One entry's first bytes (8, or all of a shorter one), or null when it cannot be read. */
