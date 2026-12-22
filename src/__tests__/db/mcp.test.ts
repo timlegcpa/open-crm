@@ -226,6 +226,11 @@ const SERVER_FUNCTIONS = [
   // 0021_faxes.
   'mcp_list_faxes(integer,uuid,text,text)',
   'mcp_preview_fax(uuid,uuid,text,uuid,text,text)',
+  // 0022_client_emails.
+  'mcp_preview_client_email(uuid,text,text,uuid,uuid,text,text)',
+  'mcp_client_email(uuid,uuid)',
+  'mcp_claim_client_email(uuid,uuid,text,uuid,text,text)',
+  'mcp_settle_client_email(uuid,text)',
 ];
 const OWNER_FUNCTIONS = ['mcp_list_grants()', 'mcp_revoke_grant(uuid)'];
 

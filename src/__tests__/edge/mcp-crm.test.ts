@@ -22,6 +22,7 @@ import type { PrivilegedOps } from '../../../supabase/functions/mcp-crm/tools';
 import type { SendResult } from '../../../supabase/functions/_shared/outbound';
 import { mcpResourceUrl, protectedResourceMetadataUrl } from '../../../supabase/functions/mcp-oauth/tokens';
 import { createRequestOutward, type RequestOutward } from '../../../supabase/functions/mcp-crm/outward';
+import type { ClientOutward } from '../../../supabase/functions/mcp-crm/client-outward';
 import { createReviewSigner } from '../../../supabase/functions/mcp-crm/review-token';
 import type { NeedsSendStore } from '../../../supabase/functions/send-needs-list/handler';
 import { requestRosterSections as browserRoster } from '../../features/requests/lib/requests';
@@ -41,6 +42,12 @@ const noOutward: RequestOutward = {
   remind: async () => { throw new Error('unexpected remind'); },
   receipt: async () => 'failed',
   alert: async () => false,
+};
+const noDirect: ClientOutward = {
+  faxConfigured: false,
+  sendFax: async () => { throw new Error('unexpected sendFax'); },
+  compose: async () => { throw new Error('unexpected compose'); },
+  copy: async () => 'failed',
 };
 const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 /** For the contract runs: no tool there reaches the answer key or Storage. */
@@ -84,6 +91,7 @@ function contractDeps(over: Partial<McpCrmDeps> = {}): McpCrmDeps {
     limit: async () => 'allowed',
     review: REVIEW,
     outward: noOutward,
+    direct: noDirect,
     ...over,
   };
 }
@@ -239,6 +247,7 @@ function liveDeps(over: Partial<McpCrmDeps> = {}, store: NeedsSendStore = pglite
     limit: async () => 'allowed',
     review: REVIEW,
     outward: createRequestOutward({ store, siteUrl: SITE, ownerEmail: async () => OWNER_EMAIL }),
+    direct: noDirect,
     sleep: async () => {},
     ...over,
   };
@@ -464,7 +473,9 @@ describe('the tools', () => {
       log_call_note: ['log_call_note', 'update_note', 'delete_note'],
       delete_quote: ['delete_quote', 'accept_quote'],
       list_requests: ['list_requests', 'read_request_answers'],
-      add_work_item_note: ['add_work_item_note', 'list_documents', 'read_document_text'],
+      add_work_item_note: ['add_work_item_note', 'list_documents', 'read_document_text',
+        // 0021, 0022.
+        'list_faxes', 'preview_fax', 'send_fax', 'preview_client_email', 'send_client_email'],
     } as Record<string, string[]>)[n] ?? [n]));
     expect(prop('update_contact', 'source').enum!.length).toBeGreaterThan(0);
     // The pipeline and the board are offered from the database, labels with the keys.

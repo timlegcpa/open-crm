@@ -105,6 +105,9 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   mcp_list_faxes: 'Agent read the faxes',
   mcp_preview_fax: 'Agent prepared a fax',
   mcp_send_fax: 'Agent sent a fax',
+  mcp_preview_client_email: 'Agent prepared an email',
+  mcp_send_client_email: 'Agent emailed a contact',
+  document_link_used: 'Emailed document downloaded',
   portal_login_email_changed: 'Portal sign-in email changed',
 };
 

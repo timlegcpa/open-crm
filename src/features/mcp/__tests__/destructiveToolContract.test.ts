@@ -1,10 +1,11 @@
 // The safety contract of the connector's destructive tools, mechanized over the source.
 //
-// Eleven tools need the user's explicit go-ahead (confirmed_with_user): delete_quote,
+// Thirteen tools need the user's explicit go-ahead (confirmed_with_user): delete_quote,
 // delete_request and delete_note, which destroy a row; update_contact and update_note,
 // which overwrite what was recorded; accept_quote, which turns a proposal into live work;
 // correct_contact_email, which moves a routing address; send_request and remind_request,
-// which email a client and cannot be recalled; and close_request and accept_request, which
+// which email a client and cannot be recalled; send_fax and send_client_email, which send
+// exactly what their preview showed and cannot be recalled either; and close_request and accept_request, which
 // change what the client sees and can do. No tool changes a portal sign-in address: the
 // go-ahead is a flag the model sets, and the connector reads text clients wrote. The three request tools also need a review token, checked against the request
 // as it stands, and the two outward ones spend the one client email an HTTP request
@@ -114,7 +115,13 @@ const bodies = handlerBodies(SOURCE);
 const CONFIRMED = [
   'accept_quote', 'accept_request', 'close_request', 'correct_contact_email', 'delete_note', 'delete_quote',
   'delete_request', 'remind_request', 'send_request', 'update_contact', 'update_note',
+  'send_client_email', 'send_fax',
 ];
+/** The tools that send what a preview tool showed (0021, 0022): one budget with OUTWARD. */
+const PREVIEWED = {
+  send_fax: { preview: 'preview_fax', canonical: 'canonicalFax(source, number)', act: 'ctx.direct.sendFax(' },
+  send_client_email: { preview: 'preview_client_email', canonical: 'canonicalClientEmail(email)', act: 'composed.send()' },
+} as const;
 /** The tools that email a client. Each spends the per-request send budget. */
 const OUTWARD = ['remind_request', 'send_request'];
 /** The tools that act on a request someone read: each takes and verifies a review token. */
@@ -128,7 +135,7 @@ const confirming = Object.keys(required).filter((n) => required[n].includes('con
 
 describe('the destructive tool contract', () => {
   it('finds every tool and the guarded ones (the parser still works)', () => {
-    expect(Object.keys(required)).toHaveLength(31);
+    expect(Object.keys(required)).toHaveLength(36);
     expect(Object.keys(bodies).sort()).toEqual(Object.keys(required).sort());
     expect(destructive.sort()).toEqual(['delete_note', 'delete_quote', 'delete_request']);
     for (const tool of destructive) expect(CONFIRMED).toContain(tool);
@@ -213,6 +220,33 @@ describe('the destructive tool contract', () => {
     expect(at('ctx.budget.sends++')).toBeLessThan(at(`ctx.outward.${tool === 'send_request' ? 'send' : 'remind'}(`));
     // The attempt row is written, and checked, before anything goes out.
     expect(at(`if (!(await attemptRow(ctx, 'mcp_${tool}'`)).toBeLessThan(at(`ctx.outward.${tool === 'send_request' ? 'send' : 'remind'}(`));
+  });
+
+  it.each(Object.entries(PREVIEWED))('%s sends only what its preview showed, once, on the shared budget, recording every refusal', (tool, { preview, canonical, act }) => {
+    const body = bodies[tool];
+    const at = (needle: string) => {
+      const i = body.indexOf(needle);
+      expect(i, needle).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    expect(afterRefuse(body).startsWith('if (ctx.budget.sends >= MAX_SENDS_PER_REQUEST)')).toBe(true);
+    expect(required[tool]).toEqual(expect.arrayContaining(['contact_id', 'review_token', 'confirmed_with_user']));
+    expect(body).toContain(`reviewToken(args.review_token, '${preview}')`);
+    expect(at(canonical)).toBeLessThan(at('ctx.budget.sends++'));
+    expect(at('args.confirmed_with_user !== true')).toBeLessThan(at('ctx.budget.sends++'));
+    expect(at('ctx.budget.sends++')).toBeLessThan(at(act));
+    expect(body.split(act)).toHaveLength(2);
+    expect(body).toContain(`refused(ctx, 'mcp_${tool}', reason, args, message)`);
+    expect(body.slice(0, at('ctx.budget.sends++')).replace(/^\{\s*/, '')).not.toMatch(/return toolError\(/);
+    expect(body).toContain(`auditDelegated(ctx, 'mcp_${tool}'`);
+    // The token is minted by the preview and nowhere else.
+    expect(Object.keys(bodies).filter((n) => bodies[n].includes('review.mint(') && bodies[n].includes(canonical))).toEqual([preview]);
+  });
+
+  it('send_client_email claims the stored row before it asks the mail provider', () => {
+    const body = bodies.send_client_email;
+    expect(body.indexOf("rpc('mcp_claim_client_email'")).toBeLessThan(body.indexOf("claim.outcome !== 'claimed'"));
+    expect(body.indexOf("claim.outcome !== 'claimed'")).toBeLessThan(body.indexOf('composed.send()'));
   });
 
   it.each(REFUSING)('%s records its refusals under its own action, never returning a bare tool error', (tool) => {
@@ -311,9 +345,9 @@ describe('the tool annotations', () => {
     for (const t of TOOLS) expect([t.name, hints[t.name]?.openWorldHint]).toEqual([t.name, false]);
   });
 
-  it('only the eight reads are read-only', () => {
+  it('only the ten reads are read-only', () => {
     expect(TOOLS.filter((t) => hints[t.name]?.readOnlyHint === true).map((t) => t.name).sort()).toEqual([
-      'get_contact', 'list_board', 'list_documents', 'list_open_requests', 'list_requests', 'read_document_text',
+      'get_contact', 'list_board', 'list_documents', 'list_faxes', 'list_open_requests', 'list_requests', 'preview_fax', 'read_document_text',
       'read_request_answers', 'search_contacts',
     ]);
   });
@@ -335,7 +369,7 @@ describe('the tool annotations', () => {
   });
 
   it('an email to a client is never marked idempotent: a retry is a second email', () => {
-    for (const tool of OUTWARD) expect([tool, hints[tool]?.idempotentHint]).toEqual([tool, false]);
+    for (const tool of [...OUTWARD, ...Object.keys(PREVIEWED)]) expect([tool, hints[tool]?.idempotentHint]).toEqual([tool, false]);
   });
 });
 

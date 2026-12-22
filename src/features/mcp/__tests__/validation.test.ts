@@ -181,12 +181,15 @@ describe('the tool handlers refuse bad input before any database call', () => {
       budget: { sends: 0 },
       review: createReviewSigner('test-review-secret-0123456789abcdef'),
       outward: { send: outwardCalls, remind: outwardCalls, receipt: outwardCalls, alert: outwardCalls },
+      direct: { faxConfigured: true, sendFax: outwardCalls, compose: outwardCalls, copy: outwardCalls },
       log: { error() {}, warn() {}, info() {} },
     };
   }
 
   const ITEM = { label: 'Signed contract' };
   const TOKEN = 'a'.repeat(32);
+  const FAX = { fax_id: ID, contact_id: ID, document_id: ID, fax_number: '555-555-0142', review_token: TOKEN, confirmed_with_user: true };
+  const MAIL = { email_id: ID, contact_id: ID, review_token: TOKEN, confirmed_with_user: true };
   const OUTWARD = { list_id: ID, contact_id: ID, review_token: TOKEN, confirmed_with_user: true };
 
   it.each([
@@ -308,13 +311,35 @@ describe('the tool handlers refuse bad input before any database call', () => {
     ['delete_request', { ...OUTWARD, review_token: '' }],
     ['delete_request', { ...OUTWARD, confirmed_with_user: false }],
     ['delete_request', { ...OUTWARD, list_id: { a: 1 } }],
+    ['list_faxes', { limit: 0 }],
+    ['list_faxes', { limit: 101 }],
+    ['preview_fax', { contact_id: ID, document_id: 'nope', fax_number: '555-555-0142' }],
+    ['preview_fax', { contact_id: ID, document_id: ID, fax_number: '+44 20 7946 0000' }],
+    ['preview_fax', { contact_id: ID, document_id: ID, fax_number: 5555550142 }],
+    ['send_fax', { ...FAX, fax_id: 'nope' }],
+    ['send_fax', { ...FAX, fax_number: '911' }],
+    ['send_fax', { ...FAX, review_token: undefined }],
+    ['send_fax', { ...FAX, confirmed_with_user: 'true' }],
+    ['send_fax', { ...FAX, confirmed_with_user: undefined }],
+    ['preview_client_email', { contact_id: 'nope', subject: 'S', body: 'B' }],
+    ['preview_client_email', { contact_id: ID, subject: ' ', body: 'B' }],
+    ['preview_client_email', { contact_id: ID, subject: 'S\nBcc: x@example.test', body: 'B' }],
+    ['preview_client_email', { contact_id: ID, subject: 'x'.repeat(201), body: 'B' }],
+    ['preview_client_email', { contact_id: ID, subject: 'S', body: ' ' }],
+    ['preview_client_email', { contact_id: ID, subject: 'S', body: 'x'.repeat(10_001) }],
+    ['preview_client_email', { contact_id: ID, subject: 'S', body: 'B', document_id: '' }],
+    ['send_client_email', { ...MAIL, email_id: 'nope' }],
+    ['send_client_email', { ...MAIL, contact_id: '' }],
+    ['send_client_email', { ...MAIL, review_token: 'A'.repeat(32) }],
+    ['send_client_email', { ...MAIL, confirmed_with_user: 'true' }],
+    ['send_client_email', { ...MAIL, confirmed_with_user: undefined }],
   ])('%s %j', async (name, args) => {
     const c = ctx();
     const result = await callTool(name, args as Record<string, unknown>, c);
     expect(result.isError).toBe(true);
     expect(acting(c.rpc)).toEqual([]);
-    // Only the three that record refusals write anything at all.
-    if (!['send_request', 'remind_request', 'delete_request'].includes(name)) expect(c.rpc).not.toHaveBeenCalled();
+    // Only the five that record refusals write anything at all.
+    if (!['send_request', 'remind_request', 'delete_request', 'send_fax', 'send_client_email'].includes(name)) expect(c.rpc).not.toHaveBeenCalled();
     expect(c.outwardCalls).not.toHaveBeenCalled();
   });
 
