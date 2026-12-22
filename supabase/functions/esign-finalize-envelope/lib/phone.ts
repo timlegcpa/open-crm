@@ -32,3 +32,15 @@ export function consentLine(s: { consented_at: string | null; consent_disclosure
   if (!s.consented_at) return undefined;
   return `Accepted ${s.consented_at}${s.consent_disclosure_version ? ` (disclosure ${s.consent_disclosure_version})` : ''}`;
 }
+
+/**
+ * A phone as a person typed it on a contact, as E.164, or null. The country is never
+ * guessed: a number with no leading + is not one a code can safely be sent to. The same
+ * rule as the owner's form (src/features/esign/lib/phone.ts).
+ */
+export function parseE164(raw: string | null | undefined): string | null {
+  const typed = (raw ?? '').trim();
+  if (!/^\+[\d\s().-]+$/.test(typed)) return null;
+  const candidate = `+${typed.replace(/\D/g, '')}`;
+  return isE164(candidate) ? candidate : null;
+}

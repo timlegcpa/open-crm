@@ -22,6 +22,7 @@ import type { PrivilegedOps } from '../../../supabase/functions/mcp-crm/tools';
 import type { SendResult } from '../../../supabase/functions/_shared/outbound';
 import { mcpResourceUrl, protectedResourceMetadataUrl } from '../../../supabase/functions/mcp-oauth/tokens';
 import { createRequestOutward, type RequestOutward } from '../../../supabase/functions/mcp-crm/outward';
+import type { EsignArm } from '../../../supabase/functions/mcp-crm/esign';
 import { createReviewSigner } from '../../../supabase/functions/mcp-crm/review-token';
 import type { NeedsSendStore } from '../../../supabase/functions/send-needs-list/handler';
 import { requestRosterSections as browserRoster } from '../../features/requests/lib/requests';
@@ -41,6 +42,11 @@ const noOutward: RequestOutward = {
   remind: async () => { throw new Error('unexpected remind'); },
   receipt: async () => 'failed',
   alert: async () => false,
+};
+/** The e-sign tools have their own file (mcp-esign.test.ts); nothing here reaches them. */
+const unexpected = async (): Promise<never> => { throw new Error('unexpected e-sign call'); };
+const noEsign: EsignArm = {
+  create: unexpected, readPages: unexpected, send: unexpected, resend: unexpected, void: unexpected, clearFiles: unexpected, receipt: unexpected,
 };
 const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 /** For the contract runs: no tool there reaches the answer key or Storage. */
@@ -84,6 +90,7 @@ function contractDeps(over: Partial<McpCrmDeps> = {}): McpCrmDeps {
     limit: async () => 'allowed',
     review: REVIEW,
     outward: noOutward,
+    esign: noEsign,
     ...over,
   };
 }
@@ -239,6 +246,7 @@ function liveDeps(over: Partial<McpCrmDeps> = {}, store: NeedsSendStore = pglite
     limit: async () => 'allowed',
     review: REVIEW,
     outward: createRequestOutward({ store, siteUrl: SITE, ownerEmail: async () => OWNER_EMAIL }),
+    esign: noEsign,
     sleep: async () => {},
     ...over,
   };
@@ -459,6 +467,8 @@ describe('the tools', () => {
       'upsert_quote', 'delete_quote', 'create_request', 'update_request', 'list_requests', 'send_request', 'remind_request', 'delete_request',
       'list_open_requests', 'close_request', 'accept_request', 'set_request_reminders', 'set_contact_status',
       'list_board', 'create_work_item', 'update_work_item', 'move_work_item', 'add_work_item_note',
+      'list_esign_envelopes', 'get_esign_envelope', 'list_esign_templates', 'create_esign_draft', 'view_esign_page',
+      'place_esign_boxes', 'send_esign_envelope', 'resend_esign_invite', 'void_esign_envelope', 'delete_esign_draft',
     ].flatMap((n) => ({
       // 0017: each new tool sits beside the one it extends.
       log_call_note: ['log_call_note', 'update_note', 'delete_note'],
@@ -1367,7 +1377,7 @@ describe('the full-access tools', () => {
 
   it('offers no tool that changes a portal sign-in', async () => {
     const tools = (await rpc('tools/list')).result!.tools as Array<{ name: string }>;
-    expect(tools.map((t) => t.name).filter((n) => /portal|sign_?in/.test(n))).toEqual([]);
+    expect(tools.map((t) => t.name).filter((n) => /portal|(?<!e)sign_?in/.test(n))).toEqual([]);
   });
 
   it('reads the answers on a sent request, opening a sensitive one, and says when one cannot be opened', async () => {

@@ -1,5 +1,8 @@
 {
   "imports": {
-    "@supabase/supabase-js": "npm:@supabase/supabase-js@2"
+    "@supabase/supabase-js": "npm:@supabase/supabase-js@2",
+    "pdf-lib": "npm:pdf-lib@1.17.1",
+    "unpdf": "npm:unpdf@3.0.0",
+    "@hyzyla/pdfium/inline": "npm:@hyzyla/pdfium@3.0.1/inline"
   }
 }

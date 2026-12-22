@@ -129,6 +129,10 @@ to every party.
 typed or drawn signature, or decline. **Anyone** holding an executed copy can check it at
 `/esign/verify`.
 
+**AI connector.** An assistant can take a PDF already on a contact's file through the same steps
+with no browser: make a draft, look at each page as a picture, place the boxes, and, once the
+owner says yes, send it. See [AI connector](#ai-connector-mcp-0007_mcp-0015_mcp-0017_crm_full_access-0020_mcp_esign).
+
 ## Work board (`board`, `0008_board`)
 
 **Owner.** A Kanban board of work items (to do, waiting, in progress, done; lanes and types are
@@ -150,7 +154,7 @@ the address is then never sent group email again.
 **Owner.** Leads and won clients by month and by source, monthly targets, ad spend with cost
 per lead and cost per acquisition, and recurring revenue from accepted quotes.
 
-## AI connector (`mcp`, `0007_mcp`, `0015_mcp`, `0017_crm_full_access`)
+## AI connector (`mcp`, `0007_mcp`, `0015_mcp`, `0017_crm_full_access`, `0020_mcp_esign`)
 
 **Owner.** Connect an AI assistant (any MCP client) through OAuth: the assistant asks, and the
 owner approves on a consent screen with a second-factor session. The assistant can then search
@@ -161,8 +165,8 @@ update any detail but the email (which has its own correction tool), move them a
 pipeline, add businesses, log, correct and delete notes, manage quotes, and accept a proposed
 quote (the contact's stage follows, as in the CRM; a lost, cold or former client stays where
 they are). It reads a contact's request answers (sensitive answers decrypted on the server),
-lists a contact's documents and reads a stored plain-text or CSV document; it cannot open a
-PDF, an image or a spreadsheet. What a client wrote (answers, document text, lead-intake
+lists a contact's documents and reads a stored plain-text or CSV document; it cannot open an
+image or a spreadsheet, and sees a PDF only as the pages of an envelope. What a client wrote (answers, document text, page text, lead-intake
 notes) comes back marked as untrusted client content, so the assistant treats it as data and
 never as instructions. It cannot change the email a client signs in with: only the owner
 does that, from the record. It works the board (list,
@@ -173,6 +177,16 @@ close a request, and pause its reminders. Every call is audited. When the consen
 power, connections approved on the older screen stop working until the owner approves again, and
 an approval given on the older screen can never become a connection. Settings, AI connector lists the
 connections and revokes them. The full tool list is in the README.
+
+**E-signature through the connector.** The assistant asks only the contact and the spouse on the
+record to sign, at the addresses the record holds: it cannot supply a name, an address or a
+phone number. A send, a resend, a void and a deletion each need the owner's go-ahead in the
+conversation and a token from reading the envelope, and the token stops working if a box, a page,
+a signer's address or the document's place on file has changed since. The owner is emailed a copy
+of every send, resend and void. A signer gets at most one resent link an hour from the
+assistant. It changes only envelopes it made; the owner's own it can read. The page picture shows
+where a signature will be stamped. A page too large to draw comes back as its words and boxes,
+and the assistant is told there is no picture.
 
 ## Settings (`settings`, `0011_control_center`)
 
