@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Check, Eye, FileText, Lock } from 'lucide-react';
+import { Check, Download, Eye, FileText, Lock, Plus } from 'lucide-react';
 import { Panel } from '@/components/layout/page';
 import {
   AlertDialog,
@@ -27,6 +27,7 @@ import {
   canAccept,
   isActionable,
   isItemFulfilled,
+  isSensitive,
   ITEM_STATUS_LABELS,
   LIST_STATUS_LABELS,
   listProgress,
@@ -35,6 +36,7 @@ import {
   type RequestList,
   type RequestWithItems,
 } from '../lib/requests';
+import { AddItemsDialog } from './AddItemsDialog';
 import { KIND_ICONS } from './RequestPreview';
 import { LIST_TONES } from './RequestRow';
 
@@ -46,6 +48,7 @@ export function RequestDetail({ request }: { request: RequestWithItems }) {
   const refresh = () => queryClient.invalidateQueries({ queryKey: requestKeys.all });
   const progress = listProgress(request.items);
   const open = request.status === 'sent' || request.status === 'submitted';
+  const [adding, setAdding] = useState(false);
 
   const run = (fn: () => Promise<unknown>, done: string) => ({
     mutationFn: fn,
@@ -86,6 +89,7 @@ export function RequestDetail({ request }: { request: RequestWithItems }) {
       >
         <div className="flex flex-col gap-1">
           <h2 className="break-words text-[15px] font-semibold">{request.title}</h2>
+          {request.recipient === 'spouse' && <p className="text-[13px] text-muted-foreground">Emailed to the contact&apos;s spouse or partner.</p>}
           {request.intro_message && <p className="whitespace-pre-wrap break-words text-[13px] text-muted-foreground">{request.intro_message}</p>}
         </div>
         <dl className="grid grid-cols-2 gap-x-6 gap-y-1 text-[13px] sm:grid-cols-4">
@@ -107,6 +111,16 @@ export function RequestDetail({ request }: { request: RequestWithItems }) {
               </Button>
             </>
           )}
+          {open && (
+            <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
+              <Plus aria-hidden /> Add items
+            </Button>
+          )}
+          <Button asChild size="sm" variant="outline">
+            <Link to={links.requestDownload(request.id)}>
+              <Download aria-hidden /> Download
+            </Link>
+          </Button>
           {open && progress.awaitingAccept > 0 && (
             <Button size="sm" variant="outline" onClick={() => acceptEvery.mutate()} disabled={acceptEvery.isPending}>
               <Check aria-hidden /> Accept all answered ({progress.awaitingAccept})
@@ -120,6 +134,7 @@ export function RequestDetail({ request }: { request: RequestWithItems }) {
           <DeleteRequestButton request={request} />
         </div>
       </Panel>
+      <AddItemsDialog request={request} open={adding} onOpenChange={setAdding} />
 
       <Panel title={`Items (${request.items.length})`} bodyClassName="divide-y divide-border">
         {request.items.map((item) => (
@@ -173,7 +188,7 @@ function ItemRow({ item, listOpen, onChanged }: { item: RequestItem; listOpen: b
         {item.description && <p className="whitespace-pre-wrap break-words text-[13px] text-muted-foreground">{item.description}</p>}
         <div className="mt-1.5 text-[13px]">
           {item.kind === 'question' && !item.sensitive && (item.answer_text ? <p className="whitespace-pre-wrap break-words">{item.answer_text}</p> : <NoAnswer />)}
-          {item.kind === 'question' && item.sensitive && (
+          {isSensitive(item.kind, item.sensitive) && (
             <div className="flex flex-wrap items-center gap-2">
               <Lock className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
               {!item.has_secret_answer && <NoAnswer />}
@@ -183,7 +198,7 @@ function ItemRow({ item, listOpen, onChanged }: { item: RequestItem; listOpen: b
                 </Button>
               )}
               {revealed !== null && (
-                <span className="break-all font-mono">
+                <span className="whitespace-pre-wrap break-all font-mono">
                   {revealed}{' '}
                   <button type="button" className="ml-1 text-[12px] text-muted-foreground underline" onClick={() => setRevealed(null)}>
                     Hide

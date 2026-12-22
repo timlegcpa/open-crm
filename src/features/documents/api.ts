@@ -491,24 +491,24 @@ export async function fetchDocument(doc: DocumentRef, purpose: 'preview' | 'down
   throw new Error('The server sent the file in a form this page cannot read. Try again.');
 }
 
+/** A document's bytes, for saving. A plaintext document's signed link is fetched here. */
+export async function documentBlob(doc: DocumentRef): Promise<Blob> {
+  const got = await fetchDocument(doc, 'download');
+  if (got.kind === 'bytes') return got.blob;
+  const res = await fetch(got.url);
+  // An expired link answers 403 with an error page; never save that as the document.
+  if (!res.ok) throw new Error('The download failed. Try again.');
+  return new Blob([await res.arrayBuffer()], { type: doc.mimeType });
+}
+
 /**
- * Save a document to the device. Every download comes through here, and the saved name
- * always carries the extension of the STORED type (savedFileName), never the uploader's:
+ * Save a document to the device. A single download comes through here (a request's zip
+ * uses the same two helpers), and the saved name always carries the extension of the STORED type (savedFileName), never the uploader's:
  * the bytes were checked against the type, not the name. A plaintext document's signed
  * link is fetched here rather than opened, so it too is saved under that name.
  */
 export async function downloadDocument(doc: DocumentRef): Promise<void> {
-  const got = await fetchDocument(doc, 'download');
-  let blob: Blob;
-  if (got.kind === 'bytes') {
-    blob = got.blob;
-  } else {
-    const res = await fetch(got.url);
-    // An expired link answers 403 with an error page; never save that as the document.
-    if (!res.ok) throw new Error('The download failed. Try again.');
-    blob = new Blob([await res.arrayBuffer()], { type: doc.mimeType });
-  }
-  downloadBlob(blob, savedFileName(doc.filename, doc.mimeType));
+  downloadBlob(await documentBlob(doc), savedFileName(doc.filename, doc.mimeType));
 }
 
 export interface PreviewSource {

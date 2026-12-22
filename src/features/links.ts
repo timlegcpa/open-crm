@@ -39,6 +39,8 @@ export const links = {
   requests: () => '/requests',
   newRequest: (contactId: string) => withQuery('/requests/new', { contact: contactId }),
   request: (id: string) => `/requests/${enc(id)}`,
+  /** One request as a zip; download_request_package (mcp-crm) hands this same address out. */
+  requestDownload: (id: string) => `/requests/${enc(id)}/download`,
 
   // documents
   /** The document explorer, opened on one contact's files when given. */

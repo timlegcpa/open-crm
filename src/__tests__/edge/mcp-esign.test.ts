@@ -76,6 +76,7 @@ function deps(over: { db?: EsignDb; arm?: Partial<EsignArmDeps>; toolDb?: McpCrm
     allowedOrigins: [ALLOWED_ORIGIN], supabaseUrl: SUPABASE_URL, siteUrl: SITE_URL, db: toolDb,
     privileged: createPrivilegedOps({
       piiKey: PII_KEY, documentKey: DOCUMENT_KEY,
+      upload: async () => { throw new Error('unexpected upload'); },
       download: async (path) => {
         const b = files.get(path);
         if (!b) throw new Error('no such object');
@@ -90,7 +91,7 @@ function deps(over: { db?: EsignDb; arm?: Partial<EsignArmDeps>; toolDb?: McpCrm
       send: async () => { throw new Error('unexpected'); },
       remind: async () => { throw new Error('unexpected'); },
       receipt: async () => 'failed',
-      contactDeleted: async () => { throw new Error('unexpected contactDeleted'); }, alert: async () => true,
+      add: async () => { throw new Error('unexpected'); }, contactDeleted: async () => { throw new Error('unexpected contactDeleted'); }, alert: async () => true,
     },
     esign: createEsignArm({
       db, storage: w.storage, pdf: lazyPdfTools, pages: createPageReader(pageLibraries, () => {}), loadOrg: w.loadOrg,

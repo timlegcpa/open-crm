@@ -16,6 +16,7 @@ import { getMyContact, portalKeys } from '@/features/portal/api';
 import { useAuth } from '@/lib/auth';
 import { getErrorMessage } from '@/lib/errors';
 import { formatDate } from '@/lib/format';
+import { parseBankDetails } from '../../../supabase/functions/_shared/bank-details';
 import { requestKeys } from './keys';
 import { isActionable, isItemFulfilled, LIMITS, listProgress, openRequestLists, type RequestItem, type RequestWithItems } from './lib/requests';
 import {
@@ -25,6 +26,7 @@ import {
   listMyRequests,
   markItem,
   saveAnswer,
+  saveBankDetails,
   saveContactDetails,
   submitRequest,
   subscribeToMyRequests,
@@ -262,6 +264,7 @@ function ItemField({
           </p>
         )}
         {item.kind === 'question' && <QuestionField item={item} editable={editable} track={track} onSaved={onSaved} labelId={`${fieldId}-label`} />}
+        {item.kind === 'bank' && <BankField item={item} editable={editable} track={track} onSaved={onSaved} labelId={`${fieldId}-label`} />}
         {item.kind === 'todo' && (
           <div className="flex items-center gap-2">
             <Checkbox
@@ -386,6 +389,92 @@ function QuestionField({
       <p className="h-4 text-[12px] text-muted-foreground" aria-live="polite">
         {state === 'saving' ? 'Saving...' : state === 'saved' ? 'Saved' : state === 'error' ? 'Not saved' : ''}
       </p>
+    </div>
+  );
+}
+
+const NO_BANK_DETAILS = { routing: '', account: '', account_type: '' };
+
+/**
+ * Bank details: saved together, by the button, because half of them is no answer. Never
+ * shown back; the server checks them and stores them encrypted.
+ */
+function BankField({
+  item,
+  editable,
+  track,
+  onSaved,
+  labelId,
+}: {
+  item: RequestItem;
+  editable: boolean;
+  track: Track;
+  onSaved: () => Promise<unknown>;
+  labelId: string;
+}) {
+  const [form, setForm] = useState(NO_BANK_DETAILS);
+  const [problem, setProblem] = useState<string | null>(null);
+  const id = `item-${item.id}`;
+  const set = (change: Partial<typeof NO_BANK_DETAILS>) => {
+    setProblem(null);
+    setForm((f) => ({ ...f, ...change }));
+  };
+  const save = useMutation({
+    mutationFn: async () => {
+      const parsed = parseBankDetails(form);
+      if ('problem' in parsed) throw new Error(parsed.problem);
+      await track(saveBankDetails(item.id, parsed.details));
+    },
+    onSuccess: () => {
+      setForm(NO_BANK_DETAILS);
+      toast.success('Your bank details are saved.');
+      void onSaved();
+    },
+    onError: (err) => setProblem(getErrorMessage(err, 'Your bank details did not save. Try again.')),
+  });
+  const typed = form.routing !== '' || form.account !== '' || form.account_type !== '';
+  return (
+    <div className="flex flex-col gap-3" role="group" aria-labelledby={labelId}>
+      <p className="flex items-center gap-1 text-[12px] text-muted-foreground">
+        <Lock className="h-3 w-3" aria-hidden />
+        {item.has_secret_answer ? 'Your bank details are saved securely. Fill these in to replace them.' : 'Your bank details are stored encrypted.'}
+      </p>
+      {editable && (
+        <>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`${id}-routing`}>Routing number</Label>
+              <Input id={`${id}-routing`} value={form.routing} inputMode="numeric" autoComplete="off" maxLength={20} onChange={(e) => set({ routing: e.target.value })} />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={`${id}-account`}>Account number</Label>
+              <Input id={`${id}-account`} value={form.account} inputMode="numeric" autoComplete="off" maxLength={40} onChange={(e) => set({ account: e.target.value })} />
+            </div>
+            <fieldset className="flex flex-col gap-1.5">
+              <legend className="mb-1.5 text-sm font-medium leading-none">Account type</legend>
+              <div className="flex h-9 items-center gap-4 text-[13px]">
+                {(['checking', 'savings'] as const).map((type) => (
+                  <label key={type} className="flex items-center gap-1.5">
+                    <input type="radio" name={`${id}-type`} checked={form.account_type === type} onChange={() => set({ account_type: type })} />
+                    {type === 'checking' ? 'Checking' : 'Savings'}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          </div>
+          {problem && (
+            <p role="alert" className="text-[13px] text-destructive">
+              {problem}
+            </p>
+          )}
+          <div className="flex items-center gap-3">
+            <Button size="sm" variant="outline" disabled={!typed || save.isPending} onClick={() => save.mutate()}>
+              {save.isPending ? 'Saving...' : 'Save bank details'}
+            </Button>
+            {typed && !save.isPending && <span className="text-[12px] text-muted-foreground">Not saved yet.</span>}
+          </div>
+        </>
+      )}
     </div>
   );
 }

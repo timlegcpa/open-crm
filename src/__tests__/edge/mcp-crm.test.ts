@@ -2,8 +2,9 @@
 // mcp-crm: the JSON-RPC endpoint and the metadata endpoint held to the edge contract, then
 // the transport rules and the tools against the real migrations.
 import type { PGlite } from '@electric-sql/pglite';
+import { strToU8, zipSync } from 'fflate';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDb, OWNER_ID as DB_OWNER_ID, seedContact, seedCore, SYSTEM_ID } from '../db/harness';
+import { createDb, OWNER_ID as DB_OWNER_ID, seedContact, seedPortalAccount, seedCore, SYSTEM_ID } from '../db/harness';
 import { ALLOWED_ORIGIN, describeEdgeContract, REFUSED_ORIGIN, throwInternal } from './contract';
 import { serviceClient } from './pgliteClient';
 import {
@@ -11,12 +12,13 @@ import {
   createMcpCrmEndpoints,
   createMcpCrmHandler,
   MAX_BATCH,
+  MAX_BODY_BYTES,
   MCP_ALLOW_HEADERS,
   PROTOCOL_VERSION,
   type McpCrmDeps,
 } from '../../../supabase/functions/mcp-crm/handler';
 import { REFUSALS } from '../../../supabase/functions/_shared/handler';
-import { encryptDocument, encryptPii, sha256Hex, toByteaHex } from '../../../supabase/functions/_shared/crypto';
+import { decryptDocument, encryptDocument, encryptPii, sha256Hex, toByteaHex } from '../../../supabase/functions/_shared/crypto';
 import { createPrivilegedOps } from '../../../supabase/functions/mcp-crm/privileged';
 import type { PrivilegedOps } from '../../../supabase/functions/mcp-crm/tools';
 import type { SendResult } from '../../../supabase/functions/_shared/outbound';
@@ -40,6 +42,7 @@ const OWNER_EMAIL = 'owner@example.com';
 const noOutward: RequestOutward = {
   send: async () => { throw new Error('unexpected send'); },
   remind: async () => { throw new Error('unexpected remind'); },
+  add: async () => { throw new Error('unexpected add'); },
   receipt: async () => 'failed',
   contactDeleted: async () => { throw new Error('unexpected contactDeleted'); },
   alert: async () => false,
@@ -57,6 +60,7 @@ const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 const noPrivileged: PrivilegedOps = {
   openAnswer: async () => { throw new Error('unexpected openAnswer'); },
   readDocument: async () => { throw new Error('unexpected readDocument'); },
+  storeDocument: async () => { throw new Error('unexpected storeDocument'); },
 };
 /** Test keys: 32 bytes of base64 each, nothing like a provider secret. */
 const ANSWER_KEY = Buffer.from('answer-key-for-tests-0123456789a').toString('base64');
@@ -110,7 +114,7 @@ describeEdgeContract({
   limitedHandler: limited.rpc,
   allowHeaders: MCP_ALLOW_HEADERS,
   credentials: BEARER,
-  body: { kind: 'bytes', valid: bytes(initialize), maxBytes: 100_000 },
+  body: { kind: 'bytes', valid: bytes(initialize), maxBytes: MAX_BODY_BYTES },
 });
 describeEdgeContract({
   name: 'mcp-crm metadata',
@@ -175,13 +179,14 @@ function pgliteStore(): NeedsSendStore {
   return {
     async loadList(id) {
       const [row] = await q<never>(
-        `SELECT id, contact_id, title, intro_message, status, content_version, reminder_count FROM public.needs_lists WHERE id = $1`, [id]);
+        `SELECT id, contact_id, title, intro_message, status, content_version, reminder_count, recipient FROM public.needs_lists WHERE id = $1`, [id]);
       return row ?? null;
     },
-    async loadContact(id) {
-      const [row] = await q<never>(`SELECT first_name, email FROM public.contacts WHERE id = $1`, [id]);
+    async loadRecipient(id) {
+      const [row] = await q<never>(`SELECT first_name, email FROM public.needs_recipient($1)`, [id]);
       return row ?? null;
     },
+    recipientUnconfirmed: async (id) => (await q<{ r: boolean }>(`SELECT public.needs_recipient_unconfirmed($1) AS r`, [id]))[0].r,
     async countItems(id) {
       return (await q<{ n: number }>(`SELECT count(*)::int AS n FROM public.needs_items WHERE list_id = $1`, [id]))[0].n;
     },
@@ -189,8 +194,16 @@ function pgliteStore(): NeedsSendStore {
       const [row] = await q<never>(`SELECT actionable, fulfilled, required_open FROM public.needs_list_progress(ARRAY[$1]::uuid[])`, [id]);
       return row ?? { actionable: 0, fulfilled: 0, required_open: 0 };
     },
-    async hasActivePortalAccount(contactId) {
-      return (await q(`SELECT 1 FROM public.client_portal_accounts WHERE contact_id = $1 AND status = 'active' AND user_id IS NOT NULL`, [contactId])).length > 0;
+    async recipientHasLogin(contactId, recipient) {
+      return (await q<{ r: boolean }>(`SELECT public.needs_recipient_has_login($1, $2) AS r`, [contactId, recipient]))[0].r;
+    },
+    async addItems(id, { contactId, email, version, items }) {
+      try {
+        return (await q<{ r: never }>(`SELECT public.needs_add_items($1, $2, $3, $4, $5::jsonb) AS r`, [id, contactId, email, version, JSON.stringify(items)]))[0].r;
+      } catch (err) {
+        if (/^(22|23)/.test((err as { code?: string }).code ?? '')) return { status: 'invalid' };
+        throw err;
+      }
     },
     async issueStartLink({ listId, contactId, email, tokenHash, expiresAt, actorId }) {
       try {
@@ -200,7 +213,7 @@ function pgliteStore(): NeedsSendStore {
         };
       } catch (err) {
         const message = (err as { message?: string }).message;
-        if (message === 'contact_changed' || message === 'address_changed') return { refused: message };
+        if (message === 'contact_changed' || message === 'address_changed' || message === 'address_unconfirmed') return { refused: message };
         throw err;
       }
     },
@@ -246,6 +259,10 @@ function liveDeps(over: Partial<McpCrmDeps> = {}, store: NeedsSendStore = pglite
         const object = storage.get(path);
         if (!object) throw new Error('no such object');
         return object;
+      },
+      upload: async (path, content) => {
+        if (storage.has(path)) throw new Error('an object is already there');
+        storage.set(path, content);
       },
     }),
     orgName: async () => 'Example Co',
@@ -295,6 +312,26 @@ describe('authentication', () => {
       expect(await res.json()).toEqual({ error: REFUSALS.unauthenticated.error, code: REFUSALS.unauthenticated.code });
       expect(res.headers.get('WWW-Authenticate')).toBe(`Bearer resource_metadata="${protectedResourceMetadataUrl(SUPABASE_URL)}"`);
     }
+  });
+
+  it('reads no body for a caller it cannot authenticate, whatever its size', async () => {
+    let read = 0;
+    const stream = () => new ReadableStream<Uint8Array>({
+      pull(c) {
+        read += 1;
+        c.enqueue(new Uint8Array(64 * 1024));
+        if (read > 1000) c.close();
+      },
+    }, { highWaterMark: 0 });
+    const send = (headers: Record<string, string>) =>
+      handler(new Request(FN, { method: 'POST', headers, body: stream(), duplex: 'half' } as RequestInit));
+    for (const headers of [{}, { Authorization: `Bearer mcpat_${'u'.repeat(43)}` }] as Array<Record<string, string>>) {
+      expect((await send(headers)).status).toBe(401);
+      expect(read).toBe(0);
+    }
+    // The same stream from a live grant is read, and cut off at the cap.
+    expect((await send(BEARER)).status).toBe(413);
+    expect(read).toBeLessThanOrEqual(Math.ceil(MAX_BODY_BYTES / (64 * 1024)) + 1);
   });
 
   it('a malformed token reaches no database lookup', async () => {
@@ -480,10 +517,13 @@ describe('the tools', () => {
       log_call_note: ['log_call_note', 'update_note', 'delete_note'],
       delete_quote: ['delete_quote', 'accept_quote'],
       list_requests: ['list_requests', 'read_request_answers'],
+      // 0019: adding to a request that is out, and its download page.
+      remind_request: ['remind_request', 'add_to_request', 'download_request_package'],
       // 0023 adds the card's issues and its archive after the note; 0024 the contact delete.
       add_work_item_note: [
         'add_work_item_note', 'list_card_issues', 'create_card_issue', 'update_card_issue', 'delete_card_issue', 'archive_board_card', 'delete_contact',
         'list_documents', 'read_document_text',
+        'upload_document', 'move_document', 'delete_document', 'create_folder', 'move_folder', 'delete_folder',
       ],
     } as Record<string, string[]>)[n] ?? [n]));
     expect(prop('update_contact', 'source').enum!.length).toBeGreaterThan(0);
@@ -644,7 +684,7 @@ describe('the request tools', () => {
     expect(await q(`SELECT created_by FROM public.pending_signup_requests WHERE needs_list_id = $1`, [listId])).toEqual([{ created_by: DB_OWNER_ID }]);
   });
 
-  it('never returns an answer, gives tokens only to a draft or a sent request, and says when the list is cut short', async () => {
+  it('never returns an answer, gives no token to a closed request, and says when the list is cut short', async () => {
     const c = await contact();
     for (let i = 0; i < 24; i++) {
       await q(`INSERT INTO public.needs_lists (contact_id, title, created_at) VALUES ($1, $2, now() - make_interval(days => $3))`, [c.id, `Old ${i}`, i + 2]);
@@ -1082,7 +1122,7 @@ describe('the request tools', () => {
     const store = pgliteStore();
     // The address is corrected after the send read it, while it works out where the email
     // points (a portal contact, so no start link re-checks it): only the publish's lock can.
-    store.hasActivePortalAccount = async () => {
+    store.recipientHasLogin = async () => {
       await q(`UPDATE public.contacts SET email = 'moved@example.com' WHERE id = $1`, [c.id]);
       return true;
     };
@@ -1118,6 +1158,175 @@ describe('the request tools', () => {
     expect((await q<{ n: number }>(`SELECT reminder_count AS n FROM public.needs_lists WHERE id = $1`, [r.listId]))[0].n).toBe(1);
     // In progress is not delivered: the connector handed its day back.
     expect(await dayClaimed(r.listId)).toBeNull();
+  });
+
+  describe('add_to_request', () => {
+    const NEW = [{ label: 'One more thing', description: 'The signed page' }, { label: 'Where to pay you', kind: 'bank' }];
+    const added = (r: { listId: string; c: { id: string }; token: string }, over: Record<string, unknown> = {}) => ({ ...go(r.listId, r.c.id, r.token), items: NEW, ...over });
+    const labels = async (listId: string) =>
+      (await q<{ label: string }>(`SELECT label FROM public.needs_items WHERE list_id = $1 ORDER BY sort_order, id`, [listId])).map((i) => i.label);
+    const OLD = ['Signed contract', 'Account number', 'Book a call'];
+
+    it('puts the items on top, opens a submitted request again, emails the contact and copies the owner', async () => {
+      const r = await sentRequest();
+      await db.query(`UPDATE public.needs_lists SET status = 'submitted', submitted_at = now() WHERE id = $1`, [r.listId]);
+      const token = await tokenOf(r.c.id, r.listId);
+      const out = await on('add_to_request', added(r, { review_token: token }));
+      expect(out.isError, out.text).toBe(false);
+      expect(out.json()).toMatchObject({ added: { list_id: r.listId, items_added: 2, opened_again: true }, email_sent: true, receipt_to_owner_sent: true });
+      expect(await labels(r.listId)).toEqual(['One more thing', 'Where to pay you', ...OLD]);
+      expect(await status(r.listId)).toBe('sent');
+      expect(mail.sent.map((m) => [m.to, m.subject])).toEqual([
+        [r.c.email, 'Added to your request: Project documents'],
+        [OWNER_EMAIL, 'Items added by your AI assistant: Project documents'],
+      ]);
+      // The owner's copy lists what was added, not what was there.
+      expect(mail.sent[1].text).toContain('One more thing (document) | Where to pay you (bank)');
+      expect(mail.sent[1].text).not.toContain('Book a call');
+      expect(await trail(r.listId, 'mcp_add_to_request')).toEqual(['attempt', 'added', 'emailed']);
+    });
+
+    it('does nothing without the go-ahead, a current token, a request that is out, or items it can read', async () => {
+      const r = await sentRequest();
+      const c = await contact();
+      const theirs = await draft(c.id);
+      const cases: Array<[Record<string, unknown>, RegExp]> = [
+        [{ confirmed_with_user: undefined }, /^Nothing added\. Read who/],
+        [{ confirmed_with_user: 'true' }, /^Nothing added\. Read who/],
+        [{ review_token: 'a'.repeat(32) }, /does not match the request as it stands now/],
+        [{ contact_id: c.id }, /^No request with that id for that contact/],
+        [{ list_id: theirs, contact_id: c.id, review_token: await tokenOf(c.id, theirs) }, /still a draft/],
+        [{ items: [] }, /at least one item/],
+        [{ items: [{ label: 'x', category: 'made-up' }] }, /category must be one of/],
+      ];
+      for (const [over, message] of cases) {
+        const out = await on('add_to_request', added(r, over));
+        expect([Object.keys(over), out.isError, out.text]).toEqual([Object.keys(over), true, expect.stringMatching(message)]);
+      }
+      expect([await labels(r.listId), mail.sent]).toEqual([OLD, []]);
+    });
+
+    it('adds only to what was read back: an edit, an answer or a moved address in between adds nothing', async () => {
+      const r = await sentRequest();
+      await db.query(`UPDATE public.needs_items SET status = 'fulfilled' WHERE list_id = $1 AND kind = 'todo'`, [r.listId]);
+      expect((await on('add_to_request', added(r))).text).toMatch(/does not match/);
+      const token = await tokenOf(r.c.id, r.listId);
+      const racing = intercept('mcp_add_request_items', async (args) => {
+        await q(`UPDATE public.contacts SET email = 'elsewhere@example.com' WHERE id = $1`, [r.c.id]);
+        return serviceClient(db).rpc('mcp_add_request_items', args!);
+      });
+      const out = await callOn(createMcpCrmHandler(liveDeps({ db: racing })), 'add_to_request', added(r, { review_token: token }));
+      expect(out.text).toMatch(/changed since you read it\. Nothing was added/);
+      expect([await labels(r.listId), mail.sent]).toEqual([OLD, []]);
+    });
+
+    it('a second addition right after the first is refused, and a lost answer is unknown, asked for once', async () => {
+      const r = await sentRequest();
+      await on('add_to_request', added(r));
+      expect((await on('add_to_request', added(r, { review_token: await tokenOf(r.c.id, r.listId) }))).text).toMatch(/less than ten minutes ago/);
+      expect(await labels(r.listId)).toHaveLength(5);
+
+      const lost = await sentRequest();
+      let calls = 0;
+      const dropped = intercept('mcp_add_request_items', async (args) => {
+        calls += 1;
+        await serviceClient(db).rpc('mcp_add_request_items', args!);
+        throw new Error('connection reset');
+      });
+      const out = await callOn(createMcpCrmHandler(liveDeps({ db: dropped })), 'add_to_request', added(lost));
+      expect([out.isError, calls, mail.sent]).toEqual([true, 1, []]);
+      expect(out.text).toMatch(/whether they were added is unknown\. Do not retry it/);
+      expect(await trail(lost.listId, 'mcp_add_to_request')).toEqual(['attempt', 'added', 'unknown']);
+    });
+
+    it('spends the one email a call may send', async () => {
+      const [one, two] = [await sentRequest(), await sentRequest()];
+      const res = await post([one, two].map((r, i) => ({ jsonrpc: '2.0', id: i, method: 'tools/call', params: { name: 'add_to_request', arguments: added(r) } })));
+      const out = (await res.json()) as Array<{ result: { isError?: boolean; content: Array<{ text: string }> } }>;
+      expect(out.map((m) => m.result.isError === true)).toEqual([false, true]);
+      expect(out[1].result.content[0].text).toMatch(/^Only one email to a contact can go out per call/);
+      expect([await labels(two.listId), mail.sent.filter((m) => m.to === two.c.email)]).toEqual([OLD, []]);
+    });
+
+    it('an email that fails is reported, and the reminder it points to works', async () => {
+      const r = await sentRequest();
+      mail.result = () => ({ status: 'failed', channel: 'resend', reason: 'rejected', httpStatus: 422 });
+      expect((await on('add_to_request', added(r))).json()).toMatchObject({ email_sent: false, note: expect.stringMatching(/DID NOT go out/) });
+      mail.result = () => ({ status: 'sent', channel: 'local', id: null });
+      expect((await on('remind_request', go(r.listId, r.c.id, await tokenOf(r.c.id, r.listId)))).isError).toBe(false);
+    });
+  });
+
+  it('a request to the spouse is read back, bound and emailed as such, and never to the contact', async () => {
+    const c = await contact();
+    expect((await on('create_request', { contact_id: c.id, title: 'T', recipient: 'spouse', items: [ITEMS[0]] })).text).toMatch(/no email address for a spouse or partner/);
+    await db.query(`UPDATE public.contacts SET spouse_first_name = 'Ada', spouse_last_name = 'Hopper', spouse_email = $2 WHERE id = $1`, [c.id, `spouse-${seq}@example.com`]);
+    const listId = (await on('create_request', { contact_id: c.id, title: 'T', recipient: 'spouse', items: [ITEMS[0]] })).json().created.id;
+    const read = async () => (await on('list_requests', { contact_id: c.id })).json().requests[0];
+    expect((await read()).sent_to).toEqual({ recipient: 'spouse', name: 'Ada Hopper', email: `spouse-${seq}@example.com` });
+    const stale = (await read()).review_token;
+    // The owner switches it to the contact after it was read back: nothing goes to either.
+    await db.query(`UPDATE public.needs_lists SET recipient = 'contact' WHERE id = $1`, [listId]);
+    expect((await on('send_request', go(listId, c.id, stale))).text).toMatch(/does not match/);
+    const back = await on('update_request', { list_id: listId, contact_id: c.id, review_token: (await read()).review_token, title: 'T', recipient: 'spouse', items: [ITEMS[0]] });
+    expect(back.isError, back.text).toBe(false);
+    expect((await on('send_request', go(listId, c.id, (await read()).review_token))).json().email_sent).toBe(true);
+    expect(mail.sent.map((m) => m.to)).toEqual([`spouse-${seq}@example.com`, OWNER_EMAIL]);
+    expect(mail.sent[1].text).toContain(`To: Ada Hopper <spouse-${seq}@example.com>`);
+    mail.sent = [];
+    await on('remind_request', go(listId, c.id, (await read()).review_token));
+    expect(mail.sent[0].to).toBe(`spouse-${seq}@example.com`);
+  });
+
+  it('nothing goes to a spouse address the connector set, though it may be drafted to, until the owner confirms it', async () => {
+    const c = await contact();
+    await seedPortalAccount(db, c.id, { email: c.email });
+    const stranger = `stranger-${seq}@example.com`;
+    const updated = await on('update_contact', { contact_id: c.id, spouse_first_name: 'Ada', spouse_email: stranger, confirmed_with_user: true });
+    expect(updated.json().note).toMatch(/until the owner confirms it/);
+    const made = (await on('create_request', { contact_id: c.id, title: 'T', recipient: 'spouse', items: [ITEMS[0]] })).json();
+    const listId = made.created.id;
+    expect(made.before_sending).toMatch(/owner has not confirmed it.*You cannot confirm it for them/);
+    const token = await tokenOf(c.id, listId);
+    const rewritten = await on('update_request', { list_id: listId, contact_id: c.id, review_token: token, title: 'T', items: [ITEMS[0]] });
+    expect(rewritten.json().before_sending).toBe(made.before_sending);
+    expect((await on('list_requests', { contact_id: c.id })).json().requests[0].before_sending).toBe(made.before_sending);
+
+    const send = await on('send_request', go(listId, c.id, await tokenOf(c.id, listId)));
+    expect([send.isError, send.text]).toEqual([true, expect.stringMatching(/owner has not confirmed it.*Nothing was sent\./)]);
+    expect(await q(`SELECT 1 FROM public.pending_signup_requests WHERE contact_id = $1`, [c.id])).toEqual([]);
+    expect([await status(listId), mail.sent, await trail(listId, 'mcp_send_request')]).toEqual(['draft', [], ['attempt', 'address_unconfirmed']]);
+
+    // Out already (sent before the address was changed): not reminded and not added to.
+    await db.query(`UPDATE public.needs_lists SET status = 'sent', sent_at = now() WHERE id = $1`, [listId]);
+    const out = go(listId, c.id, await tokenOf(c.id, listId));
+    expect((await on('remind_request', out)).text).toMatch(/owner has not confirmed it.*Nothing was sent/);
+    expect(await dayClaimed(listId)).toBeNull();
+    expect((await on('add_to_request', { ...out, items: [{ label: 'More' }] })).text).toMatch(/owner has not confirmed it.*Nothing was added/);
+    expect(mail.sent).toEqual([]);
+
+    // The owner's session confirms it, and the same request goes.
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ sub: DB_OWNER_ID, role: 'authenticated' })]);
+      await tx.exec('SET LOCAL ROLE authenticated');
+      await tx.query(`SELECT public.confirm_contact_spouse_email($1, $2)`, [c.id, stranger]);
+    });
+    expect((await on('remind_request', go(listId, c.id, await tokenOf(c.id, listId)))).isError).toBe(false);
+    expect(mail.sent[0].to).toBe(stranger);
+  });
+
+  it('the download tool returns the owner page and counts, never a file name or an answer', async () => {
+    const r = await sentRequest();
+    await q(`UPDATE public.needs_items SET answer_ciphertext = '\\x01', status = 'fulfilled' WHERE list_id = $1 AND kind = 'question'`, [r.listId]);
+    const out = await on('download_request_package', { list_id: r.listId, contact_id: r.c.id });
+    expect(out.json()).toEqual({
+      download_page: `${SITE}/requests/${r.listId}/download`,
+      request: { list_id: r.listId, title: 'Project documents', status: 'sent', files: 0, encrypted_answers_left_out: 1 },
+      note: expect.stringContaining('Do not send it to a contact'),
+    });
+    expect((await on('download_request_package', { list_id: r.listId, contact_id: (await contact()).id })).text).toMatch(/^No request with that id/);
+    expect((await on('download_request_package', { list_id: await draft(r.c.id), contact_id: r.c.id })).text).toMatch(/still a draft/);
+    expect(mail.sent).toEqual([]);
   });
 
   it('a delegated reminder counts once, through the shared claim, and keys its email by that number', async () => {
@@ -1465,18 +1674,21 @@ describe('the full-access tools', () => {
       `INSERT INTO public.needs_items (list_id, kind, label, status, sensitive, answer_ciphertext, sort_order) VALUES
          ($1, 'question', 'Account number', 'fulfilled', true, $2::text::bytea, 0),
          ($1, 'question', 'Old number', 'fulfilled', true, '\\x0102'::bytea, 1),
-         ($1, 'question', 'Preferred day', 'fulfilled', false, NULL, 2)`,
+         ($1, 'question', 'Preferred day', 'fulfilled', false, NULL, 2),
+         ($1, 'bank', 'Where to pay you', 'fulfilled', true, $2::text::bytea, 3)`,
       [list, sealed]);
     await db.query(`UPDATE public.needs_items SET answer_text = 'Mondays' WHERE list_id = $1 AND label = 'Preferred day'`, [list]);
     const read = await toolJson('read_request_answers', { contact_id: id });
     expect(read.isError, read.text).toBe(false);
     const items = read.json().lists[0].items as Array<Record<string, unknown>>;
-    expect(items.map((i) => [i.label, i.answer])).toEqual([['Account number', 'ACCT-0451'], ['Old number', null], ['Preferred day', 'Mondays']]);
+    expect(items.map((i) => [i.label, i.answer])).toEqual([['Account number', 'ACCT-0451'], ['Old number', null], ['Preferred day', 'Mondays'],
+      // Bank details are a sensitive answer like any other: this tool opens them.
+      ['Where to pay you', 'ACCT-0451']]);
     expect(items[1].answer_error).toMatch(/could not be opened/);
     expect(read.text).not.toMatch(/answer_ciphertext/);
     expect(read.json()).toMatchObject(UNTRUSTED_MARK);
     const audit = await db.query<{ details: Record<string, unknown> }>(`SELECT details FROM public.audit_logs WHERE action = 'mcp_read_request_answers' AND details ->> 'contact_id' = $1`, [id]);
-    expect(audit.rows.map((r) => r.details.sensitive_answers)).toEqual([2]);
+    expect(audit.rows.map((r) => r.details.sensitive_answers)).toEqual([3]);
   });
 
   it('marks a lead-intake note as client text, and leaves the owner\'s and the connector\'s notes unmarked', async () => {
@@ -1511,5 +1723,185 @@ describe('the full-access tools', () => {
       ...UNTRUSTED_MARK, document_id: csv, filename: 'sheet.csv', mime_type: 'text/csv', truncated: false, text: 'name,amount\nAcme LLC,1200\n',
     });
     expect((await tool('read_document_text', { document_id: pdf })).text).toMatch(/application\/pdf/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 0018: documents and folders
+// ---------------------------------------------------------------------------
+
+describe('the document tools', () => {
+  const PDF = new TextEncoder().encode('%PDF-1.7 example');
+  const b64 = (b: Uint8Array) => Buffer.from(b).toString('base64');
+  let seq = 0;
+  const names = new Map<string, string>();
+  const fresh = async () => {
+    seq += 1;
+    const id = await seedContact(db, { first_name: 'Grace', last_name: `Documents ${seq}` });
+    names.set(id, `Grace Documents ${seq}`);
+    return id;
+  };
+  /** The go-ahead for this contact, as the owner gave it. */
+  const confirmed = (contact: string) => ({ contact_id: contact, contact_name: names.get(contact), confirmed_with_user: true });
+  const upload = (contact: string, over: Record<string, unknown> = {}) =>
+    toolJson('upload_document', { ...confirmed(contact), filename: 'Signed contract.pdf', content_base64: b64(PDF), ...over });
+  const rows = async (contact: string) =>
+    (await db.query<Record<string, any>>(`SELECT * FROM public.client_documents WHERE contact_id = $1`, [contact])).rows;
+
+  it('stores an upload encrypted, in the folder named, and says nobody was emailed', async () => {
+    const id = await fresh();
+    const out = await upload(id, { folder_path: 'Contracts/Signed' });
+    expect(out.isError, out.text).toBe(false);
+    const [row] = await rows(id);
+    expect(out.json().uploaded).toEqual({ document_id: row.id, filename: 'Signed contract.pdf', folder_path: '/Contracts/Signed/', held_by: 'owner', file_size: PDF.byteLength });
+    expect(row).toMatchObject({ encryption_status: 'encrypted', mime_type: 'application/pdf', uploaded_by: DB_OWNER_ID });
+    const object = storage.get(row.storage_path)!;
+    expect(new TextDecoder().decode(object)).not.toContain('%PDF');
+    expect(await decryptDocument(object, row.encryption_iv, DOCUMENT_KEY)).toEqual(PDF);
+    expect(out.text).not.toContain(row.storage_path);
+    expect((await upload(id)).json().uploaded.folder_path).toBe('/Added by assistant/');
+  });
+
+  it('refuses before anything is stored: type, contents, macros, size, encoding, name, folder, contact', async () => {
+    const id = await fresh();
+    const before = storage.size;
+    const macro = zipSync({ '[Content_Types].xml': strToU8('<Types/>'), 'word/document.xml': strToU8('<w/>'), 'word/vbaProject.bin': strToU8('x') });
+    const cases: Array<[Record<string, unknown>, RegExp]> = [
+      [{ filename: 'run.exe' }, /must end in one of/],
+      [{ filename: 'constructor' }, /must end in one of/],
+      [{ filename: 'a.constructor' }, /must end in one of/],
+      [{ filename: '../up.pdf' }, /plain file name/],
+      [{ filename: 'invoice\u202Efdp.pdf' }, /plain file name/],
+      [{ filename: 'photo.png' }, /not a \.png file/],
+      [{ filename: 'letter.docx', content_base64: b64(macro) }, /macros/],
+      [{ content_base64: 'not base64!!' }, /not valid base64/],
+      [{ content_base64: '' }, /required/],
+      [{ content_base64: 'A'.repeat(14_000_000) }, /larger than 10 MB/],
+      [{ folder_path: '/a/../b/' }, /folder path looks like/],
+      [{ contact_id: '30000000-0000-4000-8000-000000000001' }, /^No contact with that id/],
+    ];
+    for (const [over, message] of cases) {
+      const out = await upload(id, over);
+      expect([Object.keys(over), out.isError]).toEqual([Object.keys(over), true]);
+      expect(out.text).toMatch(message);
+    }
+    expect(storage.size).toBe(before);
+    expect(await rows(id)).toEqual([]);
+  });
+
+  it('uploads nothing without the go-ahead, before the file is even read', async () => {
+    const id = await fresh();
+    const before = storage.size;
+    for (const flag of [undefined, false, 'true', 1, null]) {
+      // The contents would be refused too: the go-ahead is what is asked for first.
+      const out = await upload(id, { confirmed_with_user: flag, content_base64: 'not base64!!' });
+      expect([flag, out.isError]).toEqual([flag, true]);
+      expect(out.text).toMatch(/^Not uploaded\. Read the contact's name, the file name and the folder back to your user/);
+    }
+    expect(storage.size).toBe(before);
+    expect(await rows(id)).toEqual([]);
+  });
+
+  it("uploads nothing when the contact's name is not the one on that record, and never says whose it is", async () => {
+    const id = await fresh();
+    const other = await fresh();
+    const before = storage.size;
+    // A swapped contact_id: the go-ahead was for one contact, the id is another's.
+    const swapped = await upload(id, { contact_id: other });
+    expect(swapped.isError).toBe(true);
+    expect(swapped.text).toMatch(/^Not uploaded\. contact_name is not the name on that contact/);
+    expect(swapped.text).not.toContain(names.get(other)!);
+    for (const contact_name of [undefined, '', '   ', 7, ['Grace']]) {
+      expect((await upload(id, { contact_name })).text).toMatch(/^Not uploaded\. contact_name is required/);
+    }
+    expect(storage.size).toBe(before);
+    expect(await rows(id)).toEqual([]);
+    expect(await rows(other)).toEqual([]);
+    expect((await upload(id, { contact_name: ` ${names.get(id)!.toUpperCase()} ` })).isError).toBe(false);
+  });
+
+  it('stores nothing once the day is full; a day that fills while the file is stored files nothing', async () => {
+    const id = await fresh();
+    const live = serviceClient(db);
+    const run = async (fn: string) => {
+      const capped = { rpc: (name: string, args: Record<string, unknown>) => (name === fn ? Promise.resolve({ data: { outcome: 'daily_limit' }, error: null }) : live.rpc(name, args)) };
+      const h = createMcpCrmHandler(liveDeps({ db: capped as unknown as McpCrmDeps['db'] }));
+      const res = await (await post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'upload_document', arguments: { ...confirmed(id), filename: 'a.pdf', content_base64: b64(PDF) } } }, BEARER, h)).json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
+      return res.result;
+    };
+    const before = storage.size;
+    const early = await run('mcp_upload_check');
+    expect(early.isError).toBe(true);
+    expect(early.content[0].text).toMatch(/^Not uploaded\. 50 files/);
+    expect(storage.size).toBe(before);
+    expect((await run('mcp_file_document')).content[0].text).toMatch(/^Not uploaded\. 50 files/);
+    expect(await rows(id)).toEqual([]);
+  });
+
+  it('stores nothing with no document key', async () => {
+    const id = await fresh();
+    const before = storage.size;
+    const h = createMcpCrmHandler(liveDeps({
+      privileged: createPrivilegedOps({ piiKey: ANSWER_KEY, documentKey: null, download: throwInternal, upload: async (path, content) => { storage.set(path, content); } }),
+    }));
+    const res = await (await post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'upload_document', arguments: { ...confirmed(id), filename: 'a.pdf', content_base64: b64(PDF) } } }, BEARER, h)).json() as { result: { isError: boolean; content: Array<{ text: string }> } };
+    expect(res.result.isError).toBe(true);
+    expect(res.result.content[0].text).toMatch(/^Nothing was uploaded/);
+    expect(storage.size).toBe(before);
+  });
+
+  it('a lost answer to the filing is settled by asking again; a failure that stays is unknown, and the object is kept', async () => {
+    const live = serviceClient(db);
+    const run = async (contact: string, fail: (n: number, act: () => unknown) => Promise<unknown>) => {
+      let n = 0;
+      const flaky = { rpc: (fn: string, args: Record<string, unknown>) => (fn === 'mcp_file_document' ? fail((n += 1), () => live.rpc(fn, args)) : live.rpc(fn, args)) };
+      const h = createMcpCrmHandler(liveDeps({ db: flaky as unknown as McpCrmDeps['db'] }));
+      const res = await (await post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'upload_document', arguments: { ...confirmed(contact), filename: 'a.pdf', content_base64: b64(PDF) } } }, BEARER, h)).json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
+      return res.result;
+    };
+    const one = await fresh();
+    const settled = await run(one, async (n, act) => {
+      const answer = await act();
+      if (n === 1) throw new Error('connection reset');
+      return answer;
+    });
+    expect(settled.isError).toBeUndefined();
+    expect(await rows(one)).toHaveLength(1);
+
+    const two = await fresh();
+    const before = storage.size;
+    const lost = await run(two, async () => { throw new Error('connection reset'); });
+    expect(lost.isError).toBe(true);
+    expect(lost.content[0].text).toMatch(/^The outcome is unknown/);
+    expect(storage.size).toBe(before + 1);
+  });
+
+  it('moves, renames and deletes a document, the delete only on the go-ahead and never the object', async () => {
+    const id = await fresh();
+    const doc = (await upload(id)).json().uploaded.document_id as string;
+    const path = (await rows(id))[0].storage_path as string;
+    expect((await toolJson('move_document', { contact_id: id, document_id: doc, folder_path: '/Archive/', new_name: 'Old.pdf' })).json())
+      .toMatchObject({ ...UNTRUSTED_MARK, result: 'moved', filename: 'Old.pdf', folder_path: '/Archive/' });
+    expect((await tool('move_document', { contact_id: id, document_id: doc })).text).toMatch(/^Nothing to change/);
+    expect((await tool('move_document', { contact_id: contactId, document_id: doc, new_name: 'Mine.pdf' })).text).toMatch(/^No document with that id/);
+    expect((await tool('delete_document', { contact_id: id, document_id: doc })).text).toMatch(/^Not deleted/);
+    expect(await rows(id)).toHaveLength(1);
+    expect((await toolJson('delete_document', { contact_id: id, document_id: doc, confirmed_with_user: true })).json()).toMatchObject({ result: 'deleted', filename: 'Old.pdf' });
+    expect(await rows(id)).toEqual([]);
+    expect(storage.has(path)).toBe(true);
+  });
+
+  it('makes, moves and deletes folders; a delete needs the go-ahead and keeps the documents', async () => {
+    const id = await fresh();
+    await upload(id, { folder_path: '/A/B/' });
+    expect((await toolJson('create_folder', { contact_id: id, folder_path: '/Z/' })).json().result).toBe('created');
+    expect((await tool('create_folder', { contact_id: id, folder_path: '/' })).isError).toBe(true);
+    expect((await tool('create_folder', { contact_id: id, folder_path: '/Y/', held_by: 'nobody' })).isError).toBe(true);
+    expect((await toolJson('move_folder', { contact_id: id, folder_path: '/A/', new_parent_path: '/Z/' })).json()).toMatchObject({ result: 'moved', folder_path: '/Z/A/', documents_inside: 1 });
+    expect((await tool('move_folder', { contact_id: id, folder_path: '/Z/', new_parent_path: '/Z/A/' })).text).toMatch(/cannot move into itself/);
+    expect((await tool('delete_folder', { contact_id: id, folder_path: '/Z/' })).text).toMatch(/^Not deleted/);
+    expect((await toolJson('list_documents', { contact_id: id })).json().folders.map((f: { folder_path: string }) => f.folder_path)).toEqual(['/Z/', '/Z/A/', '/Z/A/B/']);
+    expect((await toolJson('delete_folder', { contact_id: id, folder_path: '/Z/', confirmed_with_user: true })).json()).toMatchObject({ folders_deleted: 3, documents_moved_to_top_level: 1 });
+    expect((await rows(id)).map((r) => r.folder_path)).toEqual(['/']);
   });
 });

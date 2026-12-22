@@ -178,6 +178,8 @@ test harness:
 | `0015_mcp` | The AI connector's pipeline, work board and request follow-up tools, and a consent version, bound to each approval, that makes older connector approvals re-consent. |
 | `0016_small` | Deactivating a portal account expires the contact's pending start links in the same transaction. |
 | `0017_crm_full_access` | Notes that can be corrected and deleted (never relabelled), the database half of changing a portal sign-in email, and the AI connector's whole-record, quote-accept, note, sign-in email, answer and document tools, with the consent version moved to 3. |
+| `0018_mcp_documents` | The AI connector's document and folder tools: upload (checked against the contact's name, 50 a day), move, rename and delete, each audited in the same transaction. A stored object is never deleted. |
+| `0019_requests` | Bank details on a request (only ever encrypted), items added to a request that is out, a request to the contact's spouse or partner, the mark that holds back a spouse address the AI connector set until the owner confirms it, and the audited read behind a request's download page. |
 | `0020_mcp_esign` | Who made an envelope (the owner or the AI connector), which stored document a connector draft came from, the hourly limit on resent links, and the audited functions behind the connector's e-sign tools. |
 | `0023_board_issues` | Issues inside a board card, the owner's setting for how long a card stays in Done, and the AI connector's issue and archive tools. |
 | `0024_mcp_delete_contact` | The check around the AI connector's contact delete: the exact name, the cap of 10 in 24 hours, and the count of what goes. The delete itself is `_shared/contact-delete.ts`, shared with the owner's. |

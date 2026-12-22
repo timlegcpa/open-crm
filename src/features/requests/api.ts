@@ -24,6 +24,7 @@ import {
   REMINDER_SETTINGS_KEY,
   requestFolderName,
   type DraftItem,
+  type Recipient,
   type ReminderSettings,
   type RequestList,
   type RequestWithItems,
@@ -104,6 +105,7 @@ export interface DraftInput {
   title: string;
   intro: string;
   includeContactConfirm: boolean;
+  recipient: Recipient;
   items: DraftItem[];
 }
 
@@ -141,6 +143,7 @@ async function saveDraft(
     p_intro: input.intro.trim() || null,
     p_include_contact_confirm: input.includeContactConfirm,
     p_items: input.items.map((item, i) => itemRow(item, i)),
+    p_recipient: input.recipient,
   });
   if (error) {
     if (/not_draft/.test(error.message)) throw new NotADraftError();
@@ -176,6 +179,20 @@ export function sendRequest(id: string) {
 
 export function remindRequest(id: string) {
   return invokeEdge('send-needs-list', { list_id: id, remind: true }, { parse: (d) => remindAnswer.parse(d) });
+}
+
+const addAnswer = z.object({ status: z.literal('added'), added: z.number(), reopened: z.boolean(), email_sent: z.boolean().nullable() });
+
+/**
+ * Put items on top of a sent or submitted request and email whoever it goes to. Only at
+ * the version given, so a try whose answer was lost cannot add the same items twice.
+ */
+export function addItems(id: string, contentVersion: number, items: readonly DraftItem[]) {
+  return invokeEdge(
+    'send-needs-list',
+    { list_id: id, add: { content_version: contentVersion, items: items.map((item, i) => itemRow(item, i)) } },
+    { parse: (d) => addAnswer.parse(d) },
+  );
 }
 
 export async function setRemindersPaused(id: string, paused: boolean): Promise<void> {

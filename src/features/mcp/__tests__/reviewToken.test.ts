@@ -20,9 +20,10 @@ const item = (over: Partial<ReviewList['items'][number]> = {}): ReviewList['item
 const list = (over: Partial<ReviewList> = {}): ReviewList => ({
   id: LIST_ID, status: 'draft', title: 'Onboarding', intro_message: 'Thanks!', include_contact_confirm: false,
   created_at: '2026-01-01T00:00:00Z', sent_at: null, content_version: 3,
+  recipient: { role: 'contact', first_name: 'Ada', last_name: 'Lovelace', email: 'ada@example.com' },
   items: [item(), item({ sort_order: 1, kind: 'question', label: 'Account number', sensitive: true })], ...over,
 });
-const recipient: ReviewRecipient = { id: 'c1', first_name: 'Ada', last_name: 'Lovelace', email: 'ada@example.com' };
+const recipient: ReviewRecipient = { id: 'c1', role: 'contact', first_name: 'Ada', last_name: 'Lovelace', email: 'ada@example.com' };
 
 describe('canonicalRequest', () => {
   const base = canonicalRequest(list(), recipient);
@@ -44,6 +45,7 @@ describe('canonicalRequest', () => {
     ['the address', list(), { ...recipient, email: 'grace@example.com' }],
     ['the first name', list(), { ...recipient, first_name: 'Grace' }],
     ['the last name', list(), { ...recipient, last_name: 'Hopper' }],
+    ['which of the two it goes to', list(), { ...recipient, role: 'spouse' }],
     ['the contact', list(), { ...recipient, id: 'c2' }],
   ])('moves with %s', (_label, l, r) => {
     expect(canonicalRequest(l, r)).not.toBe(base);

@@ -50,13 +50,14 @@ function pgliteStore(sent: Sent[], status: () => SendResult = () => ({ status: '
   return {
     async loadList(id) {
       const [row] = await q<never>(
-        `SELECT id, contact_id, title, intro_message, status, content_version, reminder_count FROM public.needs_lists WHERE id = $1`, [id]);
+        `SELECT id, contact_id, title, intro_message, status, content_version, reminder_count, recipient FROM public.needs_lists WHERE id = $1`, [id]);
       return row ?? null;
     },
-    async loadContact(id) {
-      const [row] = await q<never>(`SELECT first_name, email FROM public.contacts WHERE id = $1`, [id]);
+    async loadRecipient(id) {
+      const [row] = await q<never>(`SELECT first_name, email FROM public.needs_recipient($1)`, [id]);
       return row ?? null;
     },
+    recipientUnconfirmed: async (id) => (await q<{ r: boolean }>(`SELECT public.needs_recipient_unconfirmed($1) AS r`, [id]))[0].r,
     async countItems(id) {
       return (await q<{ n: number }>(`SELECT count(*)::int AS n FROM public.needs_items WHERE list_id = $1`, [id]))[0].n;
     },
@@ -64,8 +65,16 @@ function pgliteStore(sent: Sent[], status: () => SendResult = () => ({ status: '
       const [row] = await q<never>(`SELECT actionable, fulfilled, required_open FROM public.needs_list_progress(ARRAY[$1]::uuid[])`, [id]);
       return row ?? { actionable: 0, fulfilled: 0, required_open: 0 };
     },
-    async hasActivePortalAccount(contactId) {
-      return (await q(`SELECT 1 FROM public.client_portal_accounts WHERE contact_id = $1 AND status = 'active' AND user_id IS NOT NULL`, [contactId])).length > 0;
+    async recipientHasLogin(contactId, recipient) {
+      return (await q<{ r: boolean }>(`SELECT public.needs_recipient_has_login($1, $2) AS r`, [contactId, recipient]))[0].r;
+    },
+    async addItems(id, { contactId, email, version, items }) {
+      try {
+        return (await q<{ r: never }>(`SELECT public.needs_add_items($1, $2, $3, $4, $5::jsonb) AS r`, [id, contactId, email, version, JSON.stringify(items)]))[0].r;
+      } catch (err) {
+        if (/^(22|23)/.test((err as { code?: string }).code ?? '')) return { status: 'invalid' };
+        throw err;
+      }
     },
     async issueStartLink({ listId, contactId, email, tokenHash, expiresAt, actorId }) {
       try {
@@ -73,7 +82,7 @@ function pgliteStore(sent: Sent[], status: () => SendResult = () => ({ status: '
           [listId, contactId, email, tokenHash, expiresAt.toISOString(), actorId]))[0];
       } catch (err) {
         const message = (err as Error).message;
-        if (message === 'contact_changed' || message === 'address_changed') return { refused: message };
+        if (message === 'contact_changed' || message === 'address_changed' || message === 'address_unconfirmed') return { refused: message };
         throw err;
       }
     },
@@ -162,7 +171,7 @@ describeEdgeContract({
   failingHandler: async (req) => createSendNeedsListHandler(deps([], { loadList: throwInternal }))(req),
   credentials: CREDENTIALS.owner,
   wrongPrincipal: CREDENTIALS.client,
-  body: { kind: 'json', valid: { list_id: '00000000-0000-4000-8000-00000000ffff' }, maxBytes: 1024 },
+  body: { kind: 'json', valid: { list_id: '00000000-0000-4000-8000-00000000ffff' }, maxBytes: 262_144 },
 });
 
 describe('send-needs-list: send', () => {
@@ -262,10 +271,10 @@ describe('send-needs-list: send', () => {
     const sent: Sent[] = [];
     const id = await draft(noAccount);
     const d = deps(sent);
-    const load = d.loadContact;
-    d.loadContact = async (contactId) => {
-      const row = await load(contactId);
-      await q(`UPDATE public.contacts SET email = $2 WHERE id = $1`, [contactId, `grace-new-${n}@example.com`]);
+    const load = d.loadRecipient;
+    d.loadRecipient = async (listId) => {
+      const row = await load(listId);
+      await q(`UPDATE public.contacts SET email = $2 WHERE id = $1`, [noAccount, `grace-new-${n}@example.com`]);
       return row;
     };
     const res = await call(d, { list_id: id });
@@ -282,9 +291,9 @@ describe('send-needs-list: send', () => {
       // The interleaving: the owner corrects the address inside the destination step: after
       // the portal-account lookup, or after the start link was issued for the old address.
       const correct = () => q(`UPDATE public.contacts SET email = $2 WHERE id = $1`, [contactId, `corrected-${n}@example.com`]);
-      const hasAccount = d.hasActivePortalAccount;
-      d.hasActivePortalAccount = async (c) => {
-        const answer = await hasAccount(c);
+      const hasAccount = d.recipientHasLogin;
+      d.recipientHasLogin = async (c, r) => {
+        const answer = await hasAccount(c, r);
         if (answer) await correct();
         return answer;
       };
@@ -378,9 +387,9 @@ describe('send-needs-list: remind', () => {
       d.newToken = first.newToken;
       const before = (await links(id)).map((r) => r.status);
       const correct = () => q(`UPDATE public.contacts SET email = $2 WHERE id = $1`, [contactId, `moved-${n}@example.com`]);
-      const hasAccount = d.hasActivePortalAccount;
-      d.hasActivePortalAccount = async (c) => {
-        const answer = await hasAccount(c);
+      const hasAccount = d.recipientHasLogin;
+      d.recipientHasLogin = async (c, r) => {
+        const answer = await hasAccount(c, r);
         if (answer) await correct();
         return answer;
       };
@@ -561,5 +570,140 @@ describe('send-needs-list: the connector arm (sendList and remindList with what 
     // The owner's reminder carries nothing reviewed and is not version-bound.
     const owner = await remindList(pgliteStore(sent), SITE, { ...list, content_version: list.content_version + 7, reminder_count: 1 }, null, log);
     expect(owner).toMatchObject({ status: 'reminded' });
+  });
+});
+
+describe('send-needs-list: a request to the spouse', () => {
+  const couple = async () =>
+    seedContact(db, { first_name: 'Ada', email: `main-${n}@example.test`, spouse_first_name: 'Grace', spouse_email: `Spouse-${n}@example.test` });
+  const toSpouse = async (contact: string) => {
+    const id = await draft(contact);
+    await q(`UPDATE public.needs_lists SET recipient = 'spouse' WHERE id = $1`, [id]);
+    return id;
+  };
+
+  it('is emailed to the spouse by name, with a link in their own address, though the contact signs in', async () => {
+    const contact = await couple();
+    await seedPortalAccount(db, contact, { email: `main-${n}@example.test` });
+    const id = await toSpouse(contact);
+    const sent: Sent[] = [];
+    expect(await (await call(deps(sent), { list_id: id })).json()).toEqual({ status: 'sent', email_sent: true, start_link: true });
+    expect(sent.map((m) => m.to)).toEqual([`spouse-${n}@example.test`]);
+    expect(sent[0].text).toContain('Hi Grace,');
+    expect((await links(id)).map((l) => l.email)).toEqual([`spouse-${n}@example.test`]);
+    expect((await call(deps(sent, { newToken: () => 'R'.repeat(43) }), { list_id: id, remind: true })).status).toBe(200);
+    expect(sent[1].to).toBe(`spouse-${n}@example.test`);
+    await db.query(`DELETE FROM public.pending_signup_requests WHERE needs_list_id = $1`, [id]);
+  });
+
+  it("with no spouse address goes to nobody, never to the contact's", async () => {
+    const id = await toSpouse(withAccount);
+    const sent: Sent[] = [];
+    const res = await call(deps(sent), { list_id: id });
+    expect([res.status, (await res.json()).error]).toEqual([400, 'This contact has no email address for a spouse or partner.']);
+    expect(sent).toEqual([]);
+    expect((await listRow(id)).status).toBe('draft');
+  });
+});
+
+describe('send-needs-list: adding items', () => {
+  const NEW = [{ kind: 'document', label: 'One more thing' }, { kind: 'bank', label: 'Where to pay you' }];
+  const out = async (contact: string, status = 'sent') => {
+    const id = await draft(contact);
+    await db.query(`UPDATE public.needs_lists SET status = 'sent', sent_at = now() WHERE id = $1`, [id]);
+    if (status !== 'sent') await db.query(`UPDATE public.needs_lists SET status = $2 WHERE id = $1`, [id, status]);
+    return id;
+  };
+  const version = async (id: string) => (await q<{ v: number }>(`SELECT content_version AS v FROM public.needs_lists WHERE id = $1`, [id]))[0].v;
+  const labels = async (id: string) => (await q<{ label: string }>(`SELECT label FROM public.needs_items WHERE list_id = $1 ORDER BY sort_order, id`, [id])).map((i) => i.label);
+  const add = async (d: SendNeedsDeps, id: string, over: Record<string, unknown> = {}) =>
+    call(d, { list_id: id, add: { items: NEW, content_version: await version(id), ...over } });
+
+  it('adds them on top, opens a submitted request again, emails once and audits', async () => {
+    const id = await out(withAccount, 'submitted');
+    const sent: Sent[] = [];
+    const res = await add(deps(sent), id);
+    expect([res.status, await res.json()]).toEqual([200, { status: 'added', added: 2, reopened: true, email_sent: true }]);
+    expect(await labels(id)).toEqual(['One more thing', 'Where to pay you', 'Item 0', 'Item 1']);
+    expect((await listRow(id)).status).toBe('sent');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ subject: 'Added to your request: Onboarding documents', idempotencyKey: `needs-added:${id}:${await version(id)}` });
+    expect(sent[0].text).toContain('added 2 items to Onboarding documents. The request is open again.');
+    const [row] = await q<{ details: Record<string, unknown> }>(`SELECT details FROM public.audit_logs WHERE action = 'needs_items_added' AND details ->> 'list_id' = $1`, [id]);
+    expect(row.details).toMatchObject({ item_count: 2, reopened: true, email_status: 'sent' });
+  });
+
+  it('a failed email leaves the items there and says it did not go; its start link dies and the older one lives', async () => {
+    const id = await out(noAccount);
+    const old = await q<{ id: string }>(`SELECT public.needs_issue_start_link($1, $2, $3, $4, now() + interval '1 day', NULL) AS id`, [id, noAccount, `grace-${n}@example.com`, 'a'.repeat(63) + (n % 10)]);
+    const res = await add(deps([], {}, () => ({ status: 'failed', channel: 'resend', reason: 'rejected', httpStatus: 422 })), id);
+    expect(await res.json()).toMatchObject({ status: 'added', email_sent: false });
+    expect(await labels(id)).toHaveLength(4);
+    expect((await q<{ status: string }>(`SELECT status FROM public.pending_signup_requests WHERE id = $1`, [old[0].id]))[0].status).toBe('pending');
+    expect((await links(id)).filter((l) => l.status === 'pending')).toHaveLength(1);
+    await db.query(`DELETE FROM public.pending_signup_requests WHERE needs_list_id = $1`, [id]);
+  });
+
+  it('refuses a stale version, a draft, a closed request, a bad item and a bad body, adding and emailing nothing', async () => {
+    const sent: Sent[] = [];
+    const code = async (res: Response) => [res.status, (await res.json()).code];
+    const id = await out(withAccount);
+    expect(await code(await add(deps(sent), id, { content_version: 99 }))).toEqual([409, 'changed']);
+    expect(await code(await add(deps(sent), id, { items: [{ kind: 'nope', label: 'x' }] }))).toEqual([400, 'invalid_items']);
+    expect(await code(await add(deps(sent), id, { items: [{ kind: 'todo', label: 'x'.repeat(501) }] }))).toEqual([400, 'invalid_items']);
+    expect(await code(await add(deps(sent), id, { items: [{ kind: 'todo', label: 'x', category: 'not-one' }] }))).toEqual([400, 'invalid_items']);
+    expect(await code(await add(deps(sent), id, { items: [] }))).toEqual([400, 'bad_request']);
+    expect(await code(await add(deps(sent), id, { items: ['x'] }))).toEqual([400, 'bad_request']);
+    expect(await code(await add(deps(sent), id, { content_version: '1' }))).toEqual([400, 'bad_request']);
+    expect(await code(await add(deps(sent), id, { items: Array.from({ length: 41 }, () => NEW[0]) }))).toEqual([400, 'too_many']);
+    expect(await labels(id)).toEqual(['Item 0', 'Item 1']);
+    for (const other of [await out(withAccount, 'closed'), await draft(withAccount)]) {
+      expect(await code(await add(deps(sent), other))).toEqual([409, 'not_open']);
+      expect(await labels(other)).toHaveLength(2);
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it('a lost answer from the database is a failure, never "nothing was added"', async () => {
+    const id = await out(withAccount);
+    const res = await add(deps([], { addItems: throwInternal }), id);
+    expect(res.status).toBe(500);
+  });
+});
+
+describe('send-needs-list: a spouse address the AI connector set', () => {
+  const marked = async (status = 'draft') => {
+    const contact = await seedContact(db, { first_name: 'Ada', email: `main-${n}@example.test`, spouse_first_name: 'Grace', spouse_email: `spouse-${n}@example.test` });
+    await seedPortalAccount(db, contact, { email: `main-${n}@example.test` });
+    const id = await draft(contact);
+    await db.query(`UPDATE public.needs_lists SET recipient = 'spouse' WHERE id = $1`, [id]);
+    if (status !== 'draft') await db.query(`UPDATE public.needs_lists SET status = $2, sent_at = now() WHERE id = $1`, [id, status]);
+    await db.query(`UPDATE public.contacts SET spouse_email_unconfirmed_since = now() WHERE id = $1`, [contact]);
+    return { id, contact };
+  };
+  const add = { items: [{ kind: 'todo', label: 'More' }], content_version: 0 };
+
+  it('refuses to send, remind or add until the owner confirms it: no email, no link, no count', async () => {
+    const sent: Sent[] = [];
+    for (const [status, extra] of [['draft', {}], ['sent', { remind: true }], ['sent', { add }]] as const) {
+      const { id } = await marked(status);
+      const body = 'add' in extra ? { add: { ...add, content_version: (await q<{ v: number }>(`SELECT content_version AS v FROM public.needs_lists WHERE id = $1`, [id]))[0].v } } : extra;
+      const res = await call(deps(sent), { list_id: id, ...body });
+      expect([status, res.status, await res.json()]).toEqual([status, 409, expect.objectContaining({ code: 'address_unconfirmed', error: expect.stringContaining('Confirm it on the contact') })]);
+      expect([(await listRow(id)).status, (await listRow(id)).reminder_count ?? 0, await links(id)]).toEqual([status, 0, []]);
+      expect((await q<{ n: number }>(`SELECT count(*)::int AS n FROM public.needs_items WHERE list_id = $1`, [id]))[0].n).toBe(2);
+    }
+    expect(sent).toEqual([]);
+  });
+
+  it('marked between the check and the link or the publish, still sends nothing', async () => {
+    const sent: Sent[] = [];
+    const { id } = await marked();
+    const res = await call(deps(sent, { recipientUnconfirmed: async () => false }), { list_id: id });
+    expect([res.status, (await res.json()).code]).toEqual([409, 'changed']);
+    // Someone who can already sign in needs no link; the publish itself refuses.
+    const again = await call(deps(sent, { recipientUnconfirmed: async () => false, recipientHasLogin: async () => true }), { list_id: id });
+    expect([again.status, (await again.json()).code]).toEqual([409, 'address_unconfirmed']);
+    expect([(await listRow(id)).status, await links(id), sent]).toEqual(['draft', [], []]);
   });
 });

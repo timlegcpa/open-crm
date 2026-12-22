@@ -135,7 +135,7 @@ export function optionalId(v: unknown, isId: (v: unknown) => v is string): { id:
  * is neither composable nor sendable here until someone decides it can be read back to a
  * person meaningfully (a test holds the table's kinds inside the sendable set).
  */
-export const REQUEST_ITEM_KINDS = ['document', 'question', 'todo', 'info'] as const;
+export const REQUEST_ITEM_KINDS = ['document', 'question', 'todo', 'info', 'bank'] as const;
 export const MCP_SENDABLE_KINDS: readonly string[] = REQUEST_ITEM_KINDS;
 
 export const MAX_REQUEST_ITEMS = 40;
@@ -196,11 +196,12 @@ export function parseRequestItems(
     }
     const tag = it.tag ?? 'general';
     if (typeof tag !== 'string' || !keys.tags.includes(tag)) return { error: `${n} tag must be one of: ${keys.tags.join(', ')}.` };
-    const sensitive = it.sensitive === true;
+    // Bank details are always stored encrypted, whether or not the caller says so.
+    const sensitive = it.sensitive === true || kind === 'bank';
     // The table refuses this too; refusing here names the item instead of failing the batch.
-    if (sensitive && kind !== 'question') {
+    if (sensitive && kind !== 'question' && kind !== 'bank') {
       return {
-        error: `${n} cannot be sensitive with kind '${kind}'. Only a question can be sensitive: it means the client's typed answer is stored encrypted. An uploaded file is encrypted already.`,
+        error: `${n} cannot be sensitive with kind '${kind}'. Only a question or bank details can be sensitive: it means the client's typed answer is stored encrypted. An uploaded file is encrypted already.`,
       };
     }
     items.push({ kind, label, description, required: it.required !== false, sensitive, category, tag, sort_order: i });

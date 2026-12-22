@@ -1,6 +1,6 @@
 // @vitest-environment node
 // The browser and the database must agree on what "answered" means: listProgress
-// (lib/requests.ts) against public.needs_list_progress (0005), over the same items in
+// (lib/requests.ts) against public.needs_list_progress (0019), over the same items in
 // PGlite. Also: the folder name the portal makes is one the database accepts, and the
 // pick-list key every new item defaults to is seeded as a built-in row.
 import type { PGlite } from '@electric-sql/pglite';
@@ -33,10 +33,11 @@ interface Case {
 
 // Every kind crossed with every status and every kind of evidence.
 const CASES: Case[] = [];
-for (const kind of ['document', 'question', 'todo', 'info'] as const) {
+for (const kind of ['document', 'question', 'todo', 'info', 'bank'] as const) {
   for (const status of ['pending', 'fulfilled', 'reviewed'] as const) {
     for (const required of [true, false]) {
       if (kind === 'document') CASES.push({ kind, status, required, file: true }, { kind, status, required, file: false });
+      else if (kind === 'bank') CASES.push({ kind, status, required, sensitive: true, secret: true }, { kind, status, required, sensitive: true, secret: false });
       else if (kind === 'question') {
         for (const answer_text of [null, '', '  \n ', 'Yes']) CASES.push({ kind, status, required, answer_text });
         CASES.push({ kind, status, required, sensitive: true, secret: true }, { kind, status, required, sensitive: true, secret: false });

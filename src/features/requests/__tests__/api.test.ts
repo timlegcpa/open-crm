@@ -57,13 +57,14 @@ vi.mock('@/lib/supabase', () => {
 vi.mock('@/lib/edge', () => ({
   invokeEdge: async (name: string, body: unknown, options: { parse?: (v: unknown) => unknown } = {}) => {
     h.invoked.push({ name, body });
-    const answer = name === 'send-needs-list' ? { status: 'sent', email_sent: true, start_link: false } : { value: 'x' };
+    const answer = (body as { add?: unknown }).add ? { status: 'added', added: 1, reopened: false, email_sent: null } : name === 'send-needs-list' ? { status: 'sent', email_sent: true, start_link: false } : { value: 'x' };
     return options.parse ? options.parse(answer) : answer;
   },
 }));
 
 import {
   acceptItem,
+  addItems,
   AnswerChangedError,
   closeRequest,
   countAwaitingAccept,
@@ -132,14 +133,14 @@ describe('the owner’s guarded writes', () => {
   });
 
   it('saves a draft in one call, at the version read, and never writes the tables itself', async () => {
-    const input = { title: ' T ', intro: '', includeContactConfirm: true, items: [{ ...newDraftItem('todo'), label: 'Sign' }] };
+    const input = { title: ' T ', intro: '', includeContactConfirm: true, recipient: 'spouse' as const, items: [{ ...newDraftItem('todo'), label: 'Sign' }] };
     h.rpcAnswer = { data: { id: 'list-1', content_version: 4 }, error: null };
     await updateDraft({ id: 'list-1', contactId: 'contact-1', contentVersion: 3 }, input);
     expect(h.calls).toHaveLength(1);
     expect(h.calls[0].table).toBe('rpc:needs_owner_save_draft');
     expect(h.calls[0].chain[0][1][0]).toEqual({
       p_list_id: 'list-1', p_contact_id: 'contact-1', p_expected_version: 3, p_title: 'T', p_intro: null,
-      p_include_contact_confirm: true,
+      p_include_contact_confirm: true, p_recipient: 'spouse',
       p_items: [{ kind: 'todo', label: 'Sign', description: null, required: true, sensitive: false, category: 'general', tag: 'general', sort_order: 0 }],
     });
     h.calls = [];
@@ -149,7 +150,7 @@ describe('the owner’s guarded writes', () => {
   });
 
   it('says why a draft save was refused', async () => {
-    const input = { title: 'T', intro: '', includeContactConfirm: false, items: [] };
+    const input = { title: 'T', intro: '', includeContactConfirm: false, recipient: 'spouse' as const, items: [] };
     const target = { id: 'list-1', contactId: 'contact-1', contentVersion: 3 };
     h.rpcAnswer = { data: null, error: { message: 'not_draft' } };
     await expect(updateDraft(target, input)).rejects.toBeInstanceOf(NotADraftError);
@@ -169,6 +170,15 @@ describe('the owner’s guarded writes', () => {
     expect(has(call, 'eq', 'status', 'fulfilled')).toBe(true);
     expect(has(call, 'in', 'needs_lists.status', ['sent', 'submitted'])).toBe(true);
     expect(has(call, 'eq', 'needs_lists.contact_id', 'contact-1')).toBe(true);
+  });
+
+  it('adds items through send-needs-list at the version given, bank details always sensitive', async () => {
+    expect(await addItems('list-1', 4, [{ ...newDraftItem('bank'), label: ' Pay ', sensitive: false }])).toMatchObject({ added: 1, email_sent: null });
+    expect(h.invoked).toEqual([{
+      name: 'send-needs-list',
+      body: { list_id: 'list-1', add: { content_version: 4, items: [{ kind: 'bank', label: 'Pay', description: null, required: true, sensitive: true, category: 'general', tag: 'general', sort_order: 0 }] } },
+    }]);
+    expect(h.calls).toEqual([]);
   });
 
   it('sends through send-needs-list with the list id only', async () => {

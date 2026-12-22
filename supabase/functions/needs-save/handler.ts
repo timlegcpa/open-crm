@@ -11,7 +11,8 @@
 //                  when the request asks
 //   save_answer    a question's answer; a sensitive one is encrypted here first
 //                  (PII_ENCRYPTION_KEY) and stored only as ciphertext, and without the
-//                  key the save is refused rather than stored in the clear
+//                  key the save is refused rather than stored in the clear. Bank details
+//                  are such an answer: checked and written one way here, always encrypted
 //   mark_item      tick or untick a to-do
 //   link_document  attach a file the client just uploaded to a document item; the owner
 //                  hears about uploads at most once per list per 24 hours, with no names
@@ -26,6 +27,7 @@ import type { EmailContent } from '../_shared/email-layout.ts';
 import type { Logger, LogSink } from '../_shared/log.ts';
 import type { OrgIdentity } from '../_shared/organization.ts';
 import { isValidEmail, type SendResult } from '../_shared/outbound.ts';
+import { formatBankDetails, parseBankDetails } from '../_shared/bank-details.ts';
 import { encryptPii, toByteaHex } from '../_shared/crypto.ts';
 import {
   clientDisplayName,
@@ -60,7 +62,7 @@ const NEVER_BLANK: readonly ContactField[] = ['first_name', 'last_name'];
 export interface ClientItemRow {
   id: string;
   list_id: string;
-  kind: 'document' | 'question' | 'todo' | 'info';
+  kind: 'document' | 'question' | 'todo' | 'info' | 'bank';
   sensitive: boolean;
 }
 
@@ -69,6 +71,9 @@ export interface ClientListRow {
   title: string;
   status: 'draft' | 'sent' | 'submitted' | 'closed';
   include_contact_confirm: boolean;
+  /** Whose request it is to answer: the contact's, or their spouse's or partner's. */
+  recipient: 'contact' | 'spouse';
+  submitted_at: string | null;
 }
 
 export interface NeedsContactNames {
@@ -76,6 +81,8 @@ export interface NeedsContactNames {
   last_name: string | null;
   business_name: string | null;
   email: string | null;
+  spouse_first_name: string | null;
+  spouse_email: string | null;
 }
 
 export type SubmitOutcome = 'submitted' | 'already_submitted' | 'incomplete' | 'not_open' | 'not_found';
@@ -110,6 +117,8 @@ export interface NeedsSaveDeps {
   claimUploadNotice(listId: string): Promise<string | null>;
   releaseUploadNotice(listId: string, stamp: string): Promise<void>;
   loadContact(contactId: string): Promise<NeedsContactNames | null>;
+  /** needs_recipient_unconfirmed: no email goes to an address the AI connector set until the owner confirms it. */
+  recipientUnconfirmed(listId: string): Promise<boolean>;
   ownerEmail(): Promise<string | null>;
   loadOrg(): Promise<OrgIdentity>;
   sendEmail(message: { to: string; subject: string; content: EmailContent; fromName: string; idempotencyKey: string }): Promise<SendResult>;
@@ -190,18 +199,23 @@ export function createNeedsSaveHandler(deps: NeedsSaveDeps): (req: Request) => P
     const [contact, progress, org, ownerTo] = await Promise.all([
       deps.loadContact(contactId), deps.progress(listId), deps.loadOrg(), deps.ownerEmail(),
     ]);
+    // One pair of emails per submit: a request opened again and submitted again says so again.
+    const submit = `${listId}:${list.submitted_at ?? ''}`;
     if (ownerTo) {
       const { subject, content } = requestSubmittedOwnerEmail({
         clientName: clientDisplayName(contact), title: list.title, fulfilled: progress.fulfilled, actionable: progress.actionable,
         url: ownerRequestsUrl(deps.siteUrl, contactId),
       });
-      const r = await deps.sendEmail({ to: ownerTo, subject, content, fromName: org.senderName, idempotencyKey: `needs-submitted-owner:${listId}` });
+      const r = await deps.sendEmail({ to: ownerTo, subject, content, fromName: org.senderName, idempotencyKey: `needs-submitted-owner:${submit}` });
       if (r.status === 'failed') log.warn('owner submit notice not sent');
     }
-    const clientTo = contact?.email?.trim().toLowerCase();
-    if (clientTo && isValidEmail(clientTo)) {
-      const { subject, content } = requestSubmittedClientEmail({ org, clientName: clientFirstName(contact), title: list.title });
-      const r = await deps.sendEmail({ to: clientTo, subject, content, fromName: org.senderName, idempotencyKey: `needs-submitted-client:${listId}` });
+    // The receipt goes to whoever the request went to, and never to the other of the two.
+    const spouse = list.recipient === 'spouse';
+    const clientTo = (spouse ? contact?.spouse_email : contact?.email)?.trim().toLowerCase();
+    const clientName = clientFirstName(spouse ? { first_name: contact?.spouse_first_name } : contact);
+    if (clientTo && isValidEmail(clientTo) && !(await deps.recipientUnconfirmed(listId))) {
+      const { subject, content } = requestSubmittedClientEmail({ org, clientName, title: list.title });
+      const r = await deps.sendEmail({ to: clientTo, subject, content, fromName: org.senderName, idempotencyKey: `needs-submitted-client:${submit}` });
       if (r.status === 'failed') log.warn('client submit receipt not sent');
     }
   }
@@ -237,15 +251,29 @@ export function createNeedsSaveHandler(deps: NeedsSaveDeps): (req: Request) => P
 
         case 'save_answer': {
           if (!isId(input.item_id)) refuse(400, 'Bad request.', 'bad_request');
-          if (input.answer !== null && typeof input.answer !== 'string') refuse(400, 'Bad request.', 'bad_request');
-          const answer = typeof input.answer === 'string' ? input.answer : '';
-          if (answer.length > ANSWER_MAX) refuse(400, `Keep the answer under ${ANSWER_MAX} characters.`, 'too_long');
+          const typed = typeof input.answer === 'string' ? input.answer : null;
+          // Text for a question, the three fields for bank details, null to clear either.
+          if (input.answer !== null && typed === null && (typeof input.answer !== 'object' || Array.isArray(input.answer))) {
+            refuse(400, 'Bad request.', 'bad_request');
+          }
+          if (typed !== null && typed.length > ANSWER_MAX) refuse(400, `Keep the answer under ${ANSWER_MAX} characters.`, 'too_long');
           const item = await deps.loadItem(contactId, input.item_id);
-          if (!item || item.kind !== 'question') refuse(404, 'This item is not available.', 'not_found');
+          if (!item || (item.kind !== 'question' && item.kind !== 'bank')) refuse(404, 'This item is not available.', 'not_found');
+          let answer = typed ?? '';
+          if (item.kind === 'bank') {
+            if (typed !== null) refuse(400, 'Bad request.', 'bad_request');
+            if (input.answer !== null) {
+              const parsed = parseBankDetails(input.answer);
+              if ('problem' in parsed) refuse(400, parsed.problem, 'invalid_bank_details');
+              answer = formatBankDetails(parsed.details);
+            }
+          } else if (input.answer !== null && typed === null) {
+            refuse(400, 'Bad request.', 'bad_request');
+          }
           const blank = answer.trim() === '';
           let text: string | null = null;
           let cipher: string | null = null;
-          if (item.sensitive) {
+          if (item.sensitive || item.kind === 'bank') {
             if (!blank) {
               // Fail closed: a sensitive answer is never stored in the clear.
               if (!deps.piiKey) {

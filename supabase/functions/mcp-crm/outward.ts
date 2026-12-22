@@ -16,25 +16,29 @@
 import type { EmailContent } from '../_shared/email-layout.ts';
 import type { Logger } from '../_shared/log.ts';
 import { oneLine, ownerRequestsUrl } from '../send-needs-list/needs-email.ts';
-import { remindList, sendList, type NeedsSendStore } from '../send-needs-list/handler.ts';
+import { addItemsToList, remindList, sendList, type AddItemsResult, type AddOutcome, type NeedsSendStore } from '../send-needs-list/handler.ts';
 
 export type OutwardSend =
   | { status: 'sent'; email: boolean | null }
-  | { status: 'already_sent' | 'changed' | 'gone' | 'no_items' | 'no_email' | 'not_draft' };
+  | { status: 'already_sent' | 'changed' | 'gone' | 'no_items' | 'no_email' | 'address_unconfirmed' | 'not_draft' };
 
 export type OutwardRemind =
   | { status: 'reminded'; email: 'sent' | 'unknown'; remaining: number }
-  | { status: 'not_sent' | 'nothing_open' | 'no_email' | 'email_failed' | 'changed' | 'in_progress' | 'gone' };
+  | { status: 'not_sent' | 'nothing_open' | 'no_email' | 'address_unconfirmed' | 'email_failed' | 'changed' | 'in_progress' | 'gone' };
+
+/** What only the connector's own database function answers, beside needs_add_items's. */
+export type AddRefusal = 'inactive_key' | 'too_soon' | 'unaudited';
+export type OutwardAdd = AddItemsResult<AddRefusal>;
 
 /** Whether the owner's copy went: 'failed' covers no owner address too. */
 export type OwnerCopy = 'sent' | 'failed' | 'unknown';
 
 /** The publish refusals this arm knows. Any other is reported as 'changed': nothing was sent. */
-const SEND_REFUSED = ['already_sent', 'changed', 'gone', 'no_items', 'no_email', 'not_draft'] as const;
+const SEND_REFUSED = ['already_sent', 'changed', 'gone', 'no_items', 'no_email', 'address_unconfirmed', 'not_draft'] as const;
 
 /** What the owner's copy says went out. */
 export interface Receipt {
-  action: 'sent' | 'reminded';
+  action: 'sent' | 'reminded' | 'added';
   listId: string;
   contactId: string;
   recipientName: string;
@@ -65,6 +69,17 @@ export interface RequestOutward {
     input: { listId: string; actor: string; version: number; email: string; recheck: () => Promise<boolean> },
     log: Logger,
   ): Promise<OutwardRemind & { reminderCount?: number }>;
+  /**
+   * Put items on a request that is out, through `add` (the connector's audited database
+   * call), and email whoever it goes to.
+   */
+  add(
+    input: {
+      listId: string; actor: string; version: number; email: string;
+      add: (to: { contactId: string; email: string; version: number }) => Promise<AddOutcome | { status: AddRefusal }>;
+    },
+    log: Logger,
+  ): Promise<OutwardAdd>;
   /** The owner's copy of what went out, as the provider answered: 'unknown' when its answer was lost. */
   receipt(receipt: Receipt): Promise<OwnerCopy>;
   /** The owner's notice that the connector deleted a contact. */
@@ -112,8 +127,14 @@ export function createRequestOutward(deps: {
       return { status: 'reminded', email: result.email, remaining: result.remaining, reminderCount: list.reminder_count };
     },
 
+    async add({ listId, actor, version, email, add }, log) {
+      const list = await store.loadList(listId);
+      if (!list) return { status: 'gone' };
+      return addItemsToList<AddRefusal>(store, site(), list, add, actor, log, { version, email });
+    },
+
     receipt(r) {
-      const verb = r.action === 'sent' ? 'sent' : 'sent a reminder about';
+      const verb = { sent: 'sent', reminded: 'sent a reminder about', added: 'added items to' }[r.action];
       const delivery = r.clientEmail === true
         ? 'The email to the client was accepted for delivery.'
         : r.clientEmail === false
@@ -128,7 +149,7 @@ export function createRequestOutward(deps: {
       blocks.push({ kind: 'paragraph', text: delivery });
       blocks.push({ kind: 'button', label: 'Open the requests', url: ownerRequestsUrl(site(), r.contactId) });
       blocks.push({ kind: 'note', text: 'You get this copy for everything an AI assistant connected to your CRM emails a client.' });
-      const subject = `${r.action === 'sent' ? 'Sent by your AI assistant' : 'Reminder sent by your AI assistant'}: ${oneLine(r.title)}`;
+      const subject = `${{ sent: 'Sent by your AI assistant', reminded: 'Reminder sent by your AI assistant', added: 'Items added by your AI assistant' }[r.action]}: ${oneLine(r.title)}`;
       return toOwner(subject, { preheader: 'A copy of what went out.', blocks }, r.key);
     },
 

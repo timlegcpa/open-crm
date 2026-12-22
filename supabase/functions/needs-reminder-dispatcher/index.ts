@@ -33,28 +33,13 @@ Deno.serve(
       fetchAllPaged<DispatchListRow>((afterId) => {
         let q = server
           .from('needs_lists')
-          .select(`${LIST_COLUMNS}, reminders_paused, sent_at, last_reminded_at`)
+          .select(`${LIST_COLUMNS}, reminders_paused, sent_at, last_reminded_at, items_added_at`)
           .eq('status', 'sent')
           .order('id', { ascending: true })
           .limit(PAGE_SIZE);
         if (afterId) q = q.gt('id', afterId);
         return q;
       }),
-
-    async activeContacts(contactIds) {
-      const out = new Set<string>();
-      for (let i = 0; i < contactIds.length; i += ID_CHUNK) {
-        const { data, error } = await server
-          .from('client_portal_accounts')
-          .select('contact_id')
-          .in('contact_id', contactIds.slice(i, i + ID_CHUNK))
-          .eq('status', 'active')
-          .not('user_id', 'is', null);
-        if (error) throw error;
-        for (const row of (data as { contact_id: string }[] | null) ?? []) out.add(row.contact_id);
-      }
-      return out;
-    },
 
     async archivedContacts(contactIds) {
       const out = new Set<string>();

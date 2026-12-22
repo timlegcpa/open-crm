@@ -108,6 +108,36 @@ export function requestReminderEmail(input: {
   };
 }
 
+/** Items added to a request that is already out, to whoever it goes to. */
+export function requestItemsAddedEmail(input: {
+  org: OrgIdentity;
+  clientName: string;
+  title: string;
+  added: number;
+  /** They had submitted it, and it is open again. */
+  reopened: boolean;
+  url: string;
+  startLink: boolean;
+}): { subject: string; content: EmailContent } {
+  const blocks: EmailContent['blocks'][number][] = [
+    { kind: 'heading', text: greeting(input.clientName) },
+    {
+      kind: 'paragraph',
+      text: `${input.org.displayName} added ${plural(input.added, 'item')} to ${oneLine(input.title)}.${
+        input.reopened ? ' The request is open again. What you already sent is still there.' : ''
+      }`,
+    },
+    { kind: 'button', label: input.startLink ? 'Set up access and open' : 'Open the request', url: input.url },
+  ];
+  if (input.startLink) {
+    blocks.push({ kind: 'note', text: `This is a fresh link; any earlier one no longer works. It works for ${START_LINK_EXPIRY_DAYS} days.` });
+  }
+  return {
+    subject: `Added to your request: ${oneLine(input.title)}`,
+    content: { preheader: `${plural(input.added, 'new item')} to look at.`, blocks },
+  };
+}
+
 /** A submitted request, to the owner. */
 export function requestSubmittedOwnerEmail(input: {
   clientName: string;

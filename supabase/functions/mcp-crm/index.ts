@@ -38,6 +38,12 @@ Deno.serve(
         if (error) throw error;
         return new Uint8Array(await data.arrayBuffer());
       },
+      async upload(path, bytes) {
+        const { error } = await service.storage
+          .from('client-documents')
+          .upload(path, bytes, { contentType: 'application/octet-stream', upsert: false });
+        if (error) throw error;
+      },
     }),
     contactDelete: createContactDeleteOps(service),
     orgName: async () => (await org.load()).displayName,

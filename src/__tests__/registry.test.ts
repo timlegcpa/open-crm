@@ -158,6 +158,7 @@ describe('feature registry', () => {
       requests: [{ args: [], audience: 'owner' }],
       newRequest: [{ args: ['c-1'], audience: 'owner' }],
       request: [{ args: ['r-1'], audience: 'owner' }],
+      requestDownload: [{ args: ['r-1'], audience: 'owner' }],
       documents: [{ args: [], audience: 'owner' }, { args: ['c-1'], audience: 'owner' }],
       document: [{ args: ['d-1'], audience: 'owner' }],
       messages: [{ args: [], audience: 'owner' }],

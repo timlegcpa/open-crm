@@ -140,3 +140,24 @@ describe('ContactEmailsManager and the portal sign-in', () => {
     expect(changeSignInEmail).not.toHaveBeenCalled();
   });
 });
+
+describe('a spouse address an AI assistant set', () => {
+  it('is confirmed as shown; nothing is offered while there is no mark, or among the primary addresses', async () => {
+    const { unmount } = render(<ContactEmailsManager contactId={ADA} />, { wrapper });
+    await rowOf('ada@example.com');
+    expect(screen.queryByRole('button', { name: 'Confirm address' })).toBeNull();
+    unmount();
+
+    fake.state.tables.contacts = [{ id: ADA, portal_sidebar_config: {}, spouse_email: 'grace@example.com', spouse_email_unconfirmed_since: '2026-10-01T00:00:00Z' }];
+    const primary = render(<ContactEmailsManager contactId={ADA} kind="primary" />, { wrapper });
+    await rowOf('ada@example.com');
+    expect(screen.queryByRole('button', { name: 'Confirm address' })).toBeNull();
+    primary.unmount();
+
+    render(<ContactEmailsManager contactId={ADA} kind="spouse" />, { wrapper });
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm address' }));
+    await waitFor(() => expect(fake.state.rpcCalls).toContainEqual({ name: 'confirm_contact_spouse_email', args: { p_contact_id: ADA, p_email: 'grace@example.com' } }));
+    // The fake answers nothing, as the database answers false for an address that moved.
+    expect(await screen.findByRole('alert')).toHaveTextContent('The address changed meanwhile');
+  });
+});

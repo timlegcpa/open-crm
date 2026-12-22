@@ -199,8 +199,10 @@ const SERVER_FUNCTIONS = [
   'mcp_list_requests(uuid,integer,uuid,text,text)',
   'mcp_request_keys_active(jsonb)',
   'mcp_request_audit(uuid,text,jsonb,text,text)',
-  'mcp_create_request(uuid,text,text,jsonb,uuid,text,text)',
-  'mcp_update_request(uuid,uuid,integer,text,text,jsonb,uuid,text,text)',
+  'mcp_create_request(uuid,text,text,jsonb,uuid,text,text,text)',
+  'mcp_update_request(uuid,uuid,integer,text,text,jsonb,uuid,text,text,text)',
+  'mcp_add_request_items(uuid,uuid,text,integer,jsonb,uuid,text,text)',
+  'mcp_request_package(uuid,uuid,uuid,text,text)',
   'mcp_delete_request(uuid,uuid,integer,uuid,text,text)',
   'mcp_claim_reminder(uuid,uuid)',
   'mcp_release_reminder(uuid,timestamp with time zone,timestamp with time zone)',
@@ -223,6 +225,16 @@ const SERVER_FUNCTIONS = [
   'mcp_read_request_answers(uuid,uuid,uuid,text,text)',
   'mcp_list_documents(uuid,integer,uuid,text,text)',
   'mcp_read_document(uuid,uuid,text,text)',
+  // 0018_mcp_documents: the connector's document and folder tools.
+  'mcp_folder_levels_ensure(uuid,text,text)',
+  'mcp_upload_cap_reached()',
+  'mcp_upload_check(uuid,text,uuid,text,text)',
+  'mcp_file_document(uuid,text,text,text,text,bigint,text,text,uuid,text,text)',
+  'mcp_move_document(uuid,uuid,text,text,uuid,text,text)',
+  'mcp_delete_document(uuid,uuid,uuid,text,text)',
+  'mcp_create_folder(uuid,text,text,uuid,text,text)',
+  'mcp_move_folder(uuid,text,text,text,text,uuid,text,text)',
+  'mcp_delete_folder(uuid,text,text,uuid,text,text)',
   // 0020_mcp_esign (behaviour in mcpEsign.test.ts).
   'mcp_esign_snapshot(uuid,uuid)',
   'mcp_list_esign_envelopes(uuid,integer,uuid,text,text)',
@@ -1236,7 +1248,7 @@ describe('mcp_create_request and mcp_update_request', () => {
       { kind: 'question', label: 'Account number', sort_order: 1, sensitive: true, status: 'pending' },
       { kind: 'todo', label: 'Book a call', sort_order: 2, sensitive: false, status: 'pending' },
     ]);
-    expect(out.rows).toEqual([{ user_id: OWNER_ID, ip_address: '203.0.113.7', details: { source: 'mcp', contact_id: contactA, list_id: out.created.id, item_count: 3, sensitive_item_count: 1 } }]);
+    expect(out.rows).toEqual([{ user_id: OWNER_ID, ip_address: '203.0.113.7', details: { source: 'mcp', contact_id: contactA, list_id: out.created.id, item_count: 3, recipient: 'contact', sensitive_item_count: 1 } }]);
     expect(out.seen).toBe(0);
   });
 
@@ -1245,7 +1257,7 @@ describe('mcp_create_request and mcp_update_request', () => {
       err: await attempt(tx, () => create(tx, [{ ...ITEMS[0], sensitive: true }])),
       lists: (await tx.query(`SELECT 1 FROM public.needs_lists WHERE contact_id = $1`, [contactA])).rows.length,
     }));
-    expect(out.err).toMatch(/needs_items_sensitive_question_only/);
+    expect(out.err).toMatch(/needs_items_sensitive_kinds/);
     expect(out.lists).toBe(0);
   });
 
@@ -1577,7 +1589,7 @@ describe('mcp_claim_reminder and mcp_release_reminder', () => {
       const settings = { enabled: true, interval_days: 7, max_reminders: 3 };
       const due = (row: Row) => {
         const now = new Date(new Date(row.sent_at).getTime() + 8 * 24 * 60 * 60 * 1000);
-        return isReminderDue({ ...row, id, contact_id: contactA, title: 'Chase', intro_message: null, content_version: 0 }, settings, now);
+        return isReminderDue({ ...row, id, contact_id: contactA, title: 'Chase', intro_message: null, content_version: 0, recipient: 'contact', items_added_at: null }, settings, now);
       };
       const before = await rowOf(tx, id);
       // 1. The connector claims the day.

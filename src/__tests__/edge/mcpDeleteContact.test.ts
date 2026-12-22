@@ -54,7 +54,8 @@ function context(over: Partial<ToolContext> = {}): ToolContext {
   } as unknown as NeedsSendStore;
   return {
     db: serviceClient(db),
-    privileged: { openAnswer: unexpected, readDocument: unexpected },
+    privileged: { openAnswer: unexpected, readDocument: unexpected, storeDocument: unexpected },
+    siteUrl: 'https://crm.example.test',
     contactDelete: ops(),
     esign: {
       create: unexpected, readPages: unexpected, send: unexpected, resend: unexpected, void: unexpected, clearFiles: unexpected, receipt: unexpected,
