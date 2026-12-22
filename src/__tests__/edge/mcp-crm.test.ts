@@ -41,6 +41,7 @@ const OWNER_EMAIL = 'owner@example.com';
 const noOutward: RequestOutward = {
   send: async () => { throw new Error('unexpected send'); },
   remind: async () => { throw new Error('unexpected remind'); },
+  add: async () => { throw new Error('unexpected add'); },
   receipt: async () => 'failed',
   alert: async () => false,
 };
@@ -166,11 +167,11 @@ function pgliteStore(): NeedsSendStore {
   return {
     async loadList(id) {
       const [row] = await q<never>(
-        `SELECT id, contact_id, title, intro_message, status, content_version, reminder_count FROM public.needs_lists WHERE id = $1`, [id]);
+        `SELECT id, contact_id, title, intro_message, status, content_version, reminder_count, recipient FROM public.needs_lists WHERE id = $1`, [id]);
       return row ?? null;
     },
-    async loadContact(id) {
-      const [row] = await q<never>(`SELECT first_name, email FROM public.contacts WHERE id = $1`, [id]);
+    async loadRecipient(id) {
+      const [row] = await q<never>(`SELECT first_name, email FROM public.needs_recipient($1)`, [id]);
       return row ?? null;
     },
     async countItems(id) {
@@ -180,8 +181,16 @@ function pgliteStore(): NeedsSendStore {
       const [row] = await q<never>(`SELECT actionable, fulfilled, required_open FROM public.needs_list_progress(ARRAY[$1]::uuid[])`, [id]);
       return row ?? { actionable: 0, fulfilled: 0, required_open: 0 };
     },
-    async hasActivePortalAccount(contactId) {
-      return (await q(`SELECT 1 FROM public.client_portal_accounts WHERE contact_id = $1 AND status = 'active' AND user_id IS NOT NULL`, [contactId])).length > 0;
+    async recipientHasLogin(contactId, recipient) {
+      return (await q<{ r: boolean }>(`SELECT public.needs_recipient_has_login($1, $2) AS r`, [contactId, recipient]))[0].r;
+    },
+    async addItems(id, { contactId, email, version, items }) {
+      try {
+        return (await q<{ r: never }>(`SELECT public.needs_add_items($1, $2, $3, $4, $5::jsonb) AS r`, [id, contactId, email, version, JSON.stringify(items)]))[0].r;
+      } catch (err) {
+        if (/^(22|23)/.test((err as { code?: string }).code ?? '')) return { status: 'invalid' };
+        throw err;
+      }
     },
     async issueStartLink({ listId, contactId, email, tokenHash, expiresAt, actorId }) {
       try {
@@ -491,6 +500,8 @@ describe('the tools', () => {
       log_call_note: ['log_call_note', 'update_note', 'delete_note'],
       delete_quote: ['delete_quote', 'accept_quote'],
       list_requests: ['list_requests', 'read_request_answers'],
+      // 0019: adding to a request that is out, and its download page.
+      remind_request: ['remind_request', 'add_to_request', 'download_request_package'],
       add_work_item_note: ['add_work_item_note', 'list_documents', 'read_document_text',
         'upload_document', 'move_document', 'delete_document', 'create_folder', 'move_folder', 'delete_folder'],
     } as Record<string, string[]>)[n] ?? [n]));
@@ -652,7 +663,7 @@ describe('the request tools', () => {
     expect(await q(`SELECT created_by FROM public.pending_signup_requests WHERE needs_list_id = $1`, [listId])).toEqual([{ created_by: DB_OWNER_ID }]);
   });
 
-  it('never returns an answer, gives tokens only to a draft or a sent request, and says when the list is cut short', async () => {
+  it('never returns an answer, gives no token to a closed request, and says when the list is cut short', async () => {
     const c = await contact();
     for (let i = 0; i < 24; i++) {
       await q(`INSERT INTO public.needs_lists (contact_id, title, created_at) VALUES ($1, $2, now() - make_interval(days => $3))`, [c.id, `Old ${i}`, i + 2]);
@@ -1090,7 +1101,7 @@ describe('the request tools', () => {
     const store = pgliteStore();
     // The address is corrected after the send read it, while it works out where the email
     // points (a portal contact, so no start link re-checks it): only the publish's lock can.
-    store.hasActivePortalAccount = async () => {
+    store.recipientHasLogin = async () => {
       await q(`UPDATE public.contacts SET email = 'moved@example.com' WHERE id = $1`, [c.id]);
       return true;
     };
@@ -1126,6 +1137,138 @@ describe('the request tools', () => {
     expect((await q<{ n: number }>(`SELECT reminder_count AS n FROM public.needs_lists WHERE id = $1`, [r.listId]))[0].n).toBe(1);
     // In progress is not delivered: the connector handed its day back.
     expect(await dayClaimed(r.listId)).toBeNull();
+  });
+
+  describe('add_to_request', () => {
+    const NEW = [{ label: 'One more thing', description: 'The signed page' }, { label: 'Where to pay you', kind: 'bank' }];
+    const added = (r: { listId: string; c: { id: string }; token: string }, over: Record<string, unknown> = {}) => ({ ...go(r.listId, r.c.id, r.token), items: NEW, ...over });
+    const labels = async (listId: string) =>
+      (await q<{ label: string }>(`SELECT label FROM public.needs_items WHERE list_id = $1 ORDER BY sort_order, id`, [listId])).map((i) => i.label);
+    const OLD = ['Signed contract', 'Account number', 'Book a call'];
+
+    it('puts the items on top, opens a submitted request again, emails the contact and copies the owner', async () => {
+      const r = await sentRequest();
+      await db.query(`UPDATE public.needs_lists SET status = 'submitted', submitted_at = now() WHERE id = $1`, [r.listId]);
+      const token = await tokenOf(r.c.id, r.listId);
+      const out = await on('add_to_request', added(r, { review_token: token }));
+      expect(out.isError, out.text).toBe(false);
+      expect(out.json()).toMatchObject({ added: { list_id: r.listId, items_added: 2, opened_again: true }, email_sent: true, receipt_to_owner_sent: true });
+      expect(await labels(r.listId)).toEqual(['One more thing', 'Where to pay you', ...OLD]);
+      expect(await status(r.listId)).toBe('sent');
+      expect(mail.sent.map((m) => [m.to, m.subject])).toEqual([
+        [r.c.email, 'Added to your request: Project documents'],
+        [OWNER_EMAIL, 'Items added by your AI assistant: Project documents'],
+      ]);
+      // The owner's copy lists what was added, not what was there.
+      expect(mail.sent[1].text).toContain('One more thing (document) | Where to pay you (bank)');
+      expect(mail.sent[1].text).not.toContain('Book a call');
+      expect(await trail(r.listId, 'mcp_add_to_request')).toEqual(['attempt', 'added', 'emailed']);
+    });
+
+    it('does nothing without the go-ahead, a current token, a request that is out, or items it can read', async () => {
+      const r = await sentRequest();
+      const c = await contact();
+      const theirs = await draft(c.id);
+      const cases: Array<[Record<string, unknown>, RegExp]> = [
+        [{ confirmed_with_user: undefined }, /^Nothing added\. Read who/],
+        [{ confirmed_with_user: 'true' }, /^Nothing added\. Read who/],
+        [{ review_token: 'a'.repeat(32) }, /does not match the request as it stands now/],
+        [{ contact_id: c.id }, /^No request with that id for that contact/],
+        [{ list_id: theirs, contact_id: c.id, review_token: await tokenOf(c.id, theirs) }, /still a draft/],
+        [{ items: [] }, /at least one item/],
+        [{ items: [{ label: 'x', category: 'made-up' }] }, /category must be one of/],
+      ];
+      for (const [over, message] of cases) {
+        const out = await on('add_to_request', added(r, over));
+        expect([Object.keys(over), out.isError, out.text]).toEqual([Object.keys(over), true, expect.stringMatching(message)]);
+      }
+      expect([await labels(r.listId), mail.sent]).toEqual([OLD, []]);
+    });
+
+    it('adds only to what was read back: an edit, an answer or a moved address in between adds nothing', async () => {
+      const r = await sentRequest();
+      await db.query(`UPDATE public.needs_items SET status = 'fulfilled' WHERE list_id = $1 AND kind = 'todo'`, [r.listId]);
+      expect((await on('add_to_request', added(r))).text).toMatch(/does not match/);
+      const token = await tokenOf(r.c.id, r.listId);
+      const racing = intercept('mcp_add_request_items', async (args) => {
+        await q(`UPDATE public.contacts SET email = 'elsewhere@example.com' WHERE id = $1`, [r.c.id]);
+        return serviceClient(db).rpc('mcp_add_request_items', args!);
+      });
+      const out = await callOn(createMcpCrmHandler(liveDeps({ db: racing })), 'add_to_request', added(r, { review_token: token }));
+      expect(out.text).toMatch(/changed since you read it\. Nothing was added/);
+      expect([await labels(r.listId), mail.sent]).toEqual([OLD, []]);
+    });
+
+    it('a second addition right after the first is refused, and a lost answer is unknown, asked for once', async () => {
+      const r = await sentRequest();
+      await on('add_to_request', added(r));
+      expect((await on('add_to_request', added(r, { review_token: await tokenOf(r.c.id, r.listId) }))).text).toMatch(/less than ten minutes ago/);
+      expect(await labels(r.listId)).toHaveLength(5);
+
+      const lost = await sentRequest();
+      let calls = 0;
+      const dropped = intercept('mcp_add_request_items', async (args) => {
+        calls += 1;
+        await serviceClient(db).rpc('mcp_add_request_items', args!);
+        throw new Error('connection reset');
+      });
+      const out = await callOn(createMcpCrmHandler(liveDeps({ db: dropped })), 'add_to_request', added(lost));
+      expect([out.isError, calls, mail.sent]).toEqual([true, 1, []]);
+      expect(out.text).toMatch(/whether they were added is unknown\. Do not retry it/);
+      expect(await trail(lost.listId, 'mcp_add_to_request')).toEqual(['attempt', 'added', 'unknown']);
+    });
+
+    it('spends the one email a call may send', async () => {
+      const [one, two] = [await sentRequest(), await sentRequest()];
+      const res = await post([one, two].map((r, i) => ({ jsonrpc: '2.0', id: i, method: 'tools/call', params: { name: 'add_to_request', arguments: added(r) } })));
+      const out = (await res.json()) as Array<{ result: { isError?: boolean; content: Array<{ text: string }> } }>;
+      expect(out.map((m) => m.result.isError === true)).toEqual([false, true]);
+      expect(out[1].result.content[0].text).toMatch(/^Only one email to a contact can go out per call/);
+      expect([await labels(two.listId), mail.sent.filter((m) => m.to === two.c.email)]).toEqual([OLD, []]);
+    });
+
+    it('an email that fails is reported, and the reminder it points to works', async () => {
+      const r = await sentRequest();
+      mail.result = () => ({ status: 'failed', channel: 'resend', reason: 'rejected', httpStatus: 422 });
+      expect((await on('add_to_request', added(r))).json()).toMatchObject({ email_sent: false, note: expect.stringMatching(/DID NOT go out/) });
+      mail.result = () => ({ status: 'sent', channel: 'local', id: null });
+      expect((await on('remind_request', go(r.listId, r.c.id, await tokenOf(r.c.id, r.listId)))).isError).toBe(false);
+    });
+  });
+
+  it('a request to the spouse is read back, bound and emailed as such, and never to the contact', async () => {
+    const c = await contact();
+    expect((await on('create_request', { contact_id: c.id, title: 'T', recipient: 'spouse', items: [ITEMS[0]] })).text).toMatch(/no email address for a spouse or partner/);
+    await db.query(`UPDATE public.contacts SET spouse_first_name = 'Ada', spouse_last_name = 'Hopper', spouse_email = $2 WHERE id = $1`, [c.id, `spouse-${seq}@example.com`]);
+    const listId = (await on('create_request', { contact_id: c.id, title: 'T', recipient: 'spouse', items: [ITEMS[0]] })).json().created.id;
+    const read = async () => (await on('list_requests', { contact_id: c.id })).json().requests[0];
+    expect((await read()).sent_to).toEqual({ recipient: 'spouse', name: 'Ada Hopper', email: `spouse-${seq}@example.com` });
+    const stale = (await read()).review_token;
+    // The owner switches it to the contact after it was read back: nothing goes to either.
+    await db.query(`UPDATE public.needs_lists SET recipient = 'contact' WHERE id = $1`, [listId]);
+    expect((await on('send_request', go(listId, c.id, stale))).text).toMatch(/does not match/);
+    const back = await on('update_request', { list_id: listId, contact_id: c.id, review_token: (await read()).review_token, title: 'T', recipient: 'spouse', items: [ITEMS[0]] });
+    expect(back.isError, back.text).toBe(false);
+    expect((await on('send_request', go(listId, c.id, (await read()).review_token))).json().email_sent).toBe(true);
+    expect(mail.sent.map((m) => m.to)).toEqual([`spouse-${seq}@example.com`, OWNER_EMAIL]);
+    expect(mail.sent[1].text).toContain(`To: Ada Hopper <spouse-${seq}@example.com>`);
+    mail.sent = [];
+    await on('remind_request', go(listId, c.id, (await read()).review_token));
+    expect(mail.sent[0].to).toBe(`spouse-${seq}@example.com`);
+  });
+
+  it('the download tool returns the owner page and counts, never a file name or an answer', async () => {
+    const r = await sentRequest();
+    await q(`UPDATE public.needs_items SET answer_ciphertext = '\\x01', status = 'fulfilled' WHERE list_id = $1 AND kind = 'question'`, [r.listId]);
+    const out = await on('download_request_package', { list_id: r.listId, contact_id: r.c.id });
+    expect(out.json()).toEqual({
+      download_page: `${SITE}/requests/${r.listId}/download`,
+      request: { list_id: r.listId, title: 'Project documents', status: 'sent', files: 0, encrypted_answers_left_out: 1 },
+      note: expect.stringContaining('Do not send it to a contact'),
+    });
+    expect((await on('download_request_package', { list_id: r.listId, contact_id: (await contact()).id })).text).toMatch(/^No request with that id/);
+    expect((await on('download_request_package', { list_id: await draft(r.c.id), contact_id: r.c.id })).text).toMatch(/still a draft/);
+    expect(mail.sent).toEqual([]);
   });
 
   it('a delegated reminder counts once, through the shared claim, and keys its email by that number', async () => {

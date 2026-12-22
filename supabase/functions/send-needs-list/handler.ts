@@ -1,4 +1,10 @@
-// send-needs-list: send a draft request to its contact, or remind them about a sent one.
+// send-needs-list: send a draft request, remind about a sent one, or add items to one that
+// is already out.
+//
+// A request goes to its contact, or to the contact's spouse or partner when the owner chose
+// that. The address, the name and whether that person can sign in all come from the
+// database's one resolver (needs_recipient, needs_recipient_has_login), and there is no
+// falling back from one person to the other: with no address, nothing is sent.
 //
 // Owner only over HTTP. The AI connector (mcp-crm) never calls this endpoint: it runs the
 // same send and reminder in its own process, through the exported sendList and remindList
@@ -32,6 +38,10 @@
 // never the link just sent, never a newer one). A failed email gives the count back,
 // restores last_reminded_at (so it never delays the next automatic reminder) and expires
 // its link.
+//
+// Adding: insert only, at the version and address the caller read (needs_add_items), and a
+// submitted request opens again. The items are committed before the email, as with a send,
+// so a failed email is reported (email_sent false) and Remind retries it.
 
 import { createHandler, HttpError, type Principal } from '../_shared/handler.ts';
 import type { AuthOutcome, OwnerPrincipal } from '../_shared/auth.ts';
@@ -45,6 +55,7 @@ import { randomTokenBase64Url, sha256Hex } from '../_shared/crypto.ts';
 import {
   clientFirstName,
   portalRequestUrl,
+  requestItemsAddedEmail,
   requestReminderEmail,
   requestSentEmail,
   startLinkExpiry,
@@ -61,8 +72,11 @@ export interface NeedsListRow {
   status: 'draft' | 'sent' | 'submitted' | 'closed';
   content_version: number;
   reminder_count: number;
+  /** Who it goes to: the contact, or their spouse or partner. */
+  recipient: 'contact' | 'spouse';
 }
 
+/** The person a request goes to (needs_recipient). */
 export interface NeedsContactRow {
   first_name: string | null;
   email: string | null;
@@ -76,6 +90,10 @@ export interface ListProgress {
 
 export type SendOutcome = 'sent' | 'already_sent' | 'changed' | 'contact_changed' | 'address_changed' | 'gone' | 'not_draft';
 export type RecipientCheck = 'ok' | 'gone' | 'contact_changed' | 'address_changed';
+/** needs_add_items's answer; 'invalid' is an item the tables refused. */
+export type AddOutcome =
+  | { status: 'added'; added: number; reopened: boolean; content_version: number }
+  | { status: 'gone' | 'not_open' | 'changed' | 'too_many' | 'invalid' };
 /** needs_claim_reminder's answer; a claim carries the last_reminded_at it replaced, as text. */
 export type ReminderClaim =
   | { status: 'claimed'; previous: string | null }
@@ -84,11 +102,13 @@ export type ReminderClaim =
 /** The database and the mail, as the send and remind paths need them. */
 export interface NeedsSendStore {
   loadList(listId: string): Promise<NeedsListRow | null>;
-  loadContact(contactId: string): Promise<NeedsContactRow | null>;
+  /** needs_recipient: the name and address the list goes to, or null. */
+  loadRecipient(listId: string): Promise<NeedsContactRow | null>;
   countItems(listId: string): Promise<number>;
   /** needs_list_progress for one list. */
   progress(listId: string): Promise<ListProgress>;
-  hasActivePortalAccount(contactId: string): Promise<boolean>;
+  /** needs_recipient_has_login: whether that person can already sign in. */
+  recipientHasLogin(contactId: string, recipient: NeedsListRow['recipient']): Promise<boolean>;
   /**
    * needs_issue_start_link, for the contact and address the caller read: the new link's
    * id, or why none was issued (the list now belongs to another contact, or the address
@@ -108,6 +128,8 @@ export interface NeedsSendStore {
   supersedeStartLinks(listId: string, keepLinkId: string): Promise<void>;
   /** needs_send_list: publish at the version read, to the contact and address read. */
   sendList(listId: string, expectedVersion: number, recipient: { contactId: string; email: string }): Promise<SendOutcome>;
+  /** needs_add_items: only at the version read, for the contact and address read. */
+  addItems(listId: string, input: { contactId: string; email: string; version: number; items: readonly unknown[] }): Promise<AddOutcome>;
   /** needs_recipient_current: whether the list still goes to this contact and address. */
   recipientCurrent(listId: string, recipient: { contactId: string; email: string }): Promise<RecipientCheck>;
   /** needs_claim_reminder, from the count the caller read. */
@@ -140,6 +162,21 @@ function refuse(status: number, error: string, code: string): never {
   throw new HttpError(status, error, code);
 }
 
+const NO_EMAIL: Record<NeedsListRow['recipient'], string> = {
+  contact: 'This contact has no email address.',
+  spouse: 'This contact has no email address for a spouse or partner.',
+};
+
+/** What the owner's Add items asks for. The items themselves are the database's to judge. */
+function addition(raw: unknown): { items: unknown[]; content_version: number } {
+  const v = (typeof raw === 'object' && raw !== null ? raw : {}) as { items?: unknown; content_version?: unknown };
+  if (!Array.isArray(v.items) || v.items.length === 0 || !v.items.every((i) => typeof i === 'object' && i !== null && !Array.isArray(i))
+      || !Number.isInteger(v.content_version)) {
+    refuse(400, 'Bad request.', 'bad_request');
+  }
+  return { items: v.items, content_version: v.content_version as number };
+}
+
 /** Where the email points: the portal, or a fresh start link; null when the list or address moved. */
 async function destination(
   store: NeedsSendStore,
@@ -148,7 +185,7 @@ async function destination(
   email: string,
   actorId: string | null,
 ): Promise<{ url: string; startLinkId: string | null } | null> {
-  if (await store.hasActivePortalAccount(list.contact_id)) {
+  if (await store.recipientHasLogin(list.contact_id, list.recipient)) {
     return { url: portalRequestUrl(siteUrl, list.id), startLinkId: null };
   }
   const token = (store.newToken ?? randomTokenBase64Url)();
@@ -223,7 +260,7 @@ export async function remindList(
   const progress = await store.progress(list.id);
   const remaining = Math.max(progress.actionable - progress.fulfilled, 0);
   if (remaining === 0) return { status: 'nothing_open' };
-  const contact = await store.loadContact(list.contact_id);
+  const contact = await store.loadRecipient(list.id);
   const email = contact?.email?.trim().toLowerCase() ?? '';
   if (!email || !isValidEmail(email)) return { status: 'no_email' };
   if (reviewed && reviewed.email.trim().toLowerCase() !== email) return { status: 'changed' };
@@ -312,7 +349,7 @@ export async function sendList(
   if (reviewed?.version !== undefined && reviewed.version !== list.content_version) return { status: 'changed' };
   const itemCount = await store.countItems(list.id);
   if (itemCount === 0) return { status: 'no_items' };
-  const contact = await store.loadContact(list.contact_id);
+  const contact = await store.loadRecipient(list.id);
   const email = contact?.email?.trim().toLowerCase() ?? '';
   if (!email || !isValidEmail(email)) return { status: 'no_email' };
   if (reviewed && reviewed.email.trim().toLowerCase() !== email) return { status: 'changed' };
@@ -345,18 +382,83 @@ export async function sendList(
   return { status: 'sent', email: emailSent, itemCount, startLink: startLinkId !== null };
 }
 
+export type AddItemsResult<Refused extends string = never> =
+  | { status: 'added'; added: number; reopened: boolean; contentVersion: number; email: boolean | null; startLink: boolean }
+  | { status: Exclude<AddOutcome['status'], 'added'> | 'no_email' | Refused };
+
+/**
+ * Add items to a request that is out and email the person it goes to. Shared by the owner's
+ * and the AI connector's, which differ only in `add`, the database call that puts them
+ * there (the connector's is audited and paced). The email never decides the answer: the
+ * items are on the request by then. An `add` that throws may have added them, and
+ * propagates. Writes no audit row.
+ */
+export async function addItemsToList<Refused extends string = never>(
+  store: NeedsSendStore,
+  siteUrl: string,
+  list: NeedsListRow,
+  add: (to: { contactId: string; email: string; version: number }) => Promise<AddOutcome | { status: Refused }>,
+  actorId: string | null,
+  log: Logger,
+  reviewed: { version: number; email?: string },
+): Promise<AddItemsResult<Refused>> {
+  if (list.status !== 'sent' && list.status !== 'submitted') return { status: 'not_open' };
+  if (reviewed.version !== list.content_version) return { status: 'changed' };
+  const contact = await store.loadRecipient(list.id);
+  const email = contact?.email?.trim().toLowerCase() ?? '';
+  if (!email || !isValidEmail(email)) return { status: 'no_email' };
+  if (reviewed.email !== undefined && reviewed.email.trim().toLowerCase() !== email) return { status: 'changed' };
+
+  const outcome = await add({ contactId: list.contact_id, email, version: reviewed.version });
+  if (outcome.status !== 'added') return { status: outcome.status } as AddItemsResult<Refused>;
+  const { added, reopened, content_version: contentVersion } = outcome as Extract<AddOutcome, { status: 'added' }>;
+
+  let emailSent: boolean | null = false;
+  let startLinkId: string | null = null;
+  try {
+    const target = await destination(store, siteUrl, list, email, actorId);
+    // The request or the address moved since: the items are there, and nobody is emailed.
+    if (target) {
+      startLinkId = target.startLinkId;
+      const org = await store.loadOrg();
+      const { subject, content } = requestItemsAddedEmail({
+        org, clientName: clientFirstName(contact), title: list.title, added, reopened, url: target.url, startLink: startLinkId !== null,
+      });
+      const result = await store.sendEmail({
+        to: email, subject, content, fromName: org.senderName, idempotencyKey: `needs-added:${list.id}:${contentVersion}`,
+      });
+      emailSent = emailStatus(result);
+      if (result.status === 'failed') {
+        log.warn('added items email not sent', { reason: result.reason });
+        await expireQuietly(store, startLinkId, log);
+      } else if (startLinkId) {
+        await store.supersedeStartLinks(list.id, startLinkId);
+      }
+    }
+  } catch (err) {
+    log.error('added items email failed', err);
+    if (emailSent === false) await expireQuietly(store, startLinkId, log);
+  }
+  return { status: 'added', added, reopened, contentVersion, email: emailSent, startLink: startLinkId !== null };
+}
+
+/** Forty items at their longest fit; the owner's session is checked before a byte is read. */
+export const MAX_BODY_BYTES = 262_144;
+
 export function createSendNeedsListHandler(deps: SendNeedsDeps): (req: Request) => Promise<Response> {
   const resolveActor = deps.resolveActor ?? ((p: Principal) => (p.kind === 'owner' ? p.userId : null));
   return createHandler({
     name: 'send-needs-list',
     allowedOrigins: deps.allowedOrigins,
     auth: { owner: deps.authorizeOwner },
-    maxBodyBytes: 1024,
+    maxBodyBytes: MAX_BODY_BYTES,
     logSink: deps.logSink,
     async handle({ body, json, log, principal, ip, userAgent }) {
-      const input = (body ?? {}) as { list_id?: unknown; remind?: unknown };
+      const input = (body ?? {}) as { list_id?: unknown; remind?: unknown; add?: unknown };
       if (typeof input.list_id !== 'string' || !UUID.test(input.list_id)) refuse(400, 'Choose a request.', 'invalid_list');
       if (input.remind !== undefined && typeof input.remind !== 'boolean') refuse(400, 'Bad request.', 'bad_request');
+      const adding = input.add === undefined ? null : addition(input.add);
+      if (adding && input.remind === true) refuse(400, 'Bad request.', 'bad_request');
       // A link in an email needs the site's address; never guess one.
       if (!deps.siteUrl) {
         log.error('SITE_URL is not set');
@@ -371,7 +473,7 @@ export function createSendNeedsListHandler(deps: SendNeedsDeps): (req: Request) 
         const result = await remindList(deps, siteUrl, list, actorId, log);
         if (result.status === 'not_sent') refuse(409, 'Only a sent request can be reminded.', 'not_sent');
         if (result.status === 'nothing_open') refuse(409, 'Every item is already answered.', 'nothing_open');
-        if (result.status === 'no_email') refuse(400, 'This contact has no email address.', 'no_email');
+        if (result.status === 'no_email') refuse(400, NO_EMAIL[list.recipient], 'no_email');
         if (result.status === 'in_progress') refuse(409, 'A reminder for this request is already being sent.', 'reminder_in_progress');
         if (result.status === 'changed') refuse(409, 'The contact changed while reminding. Refresh, then try again.', 'changed');
         if (result.status === 'email_failed') refuse(502, 'The reminder could not be sent. Try again.', 'email_failed');
@@ -382,10 +484,30 @@ export function createSendNeedsListHandler(deps: SendNeedsDeps): (req: Request) 
         return json(200, { status: 'reminded', email_sent: result.email === 'sent' ? true : null, remaining: result.remaining });
       }
 
+      if (adding) {
+        const result = await addItemsToList<never>(
+          deps, siteUrl, list, (to) => deps.addItems(list.id, { ...to, items: adding.items }), actorId, log, { version: adding.content_version },
+        );
+        if (result.status === 'gone') refuse(404, 'This request no longer exists.', 'not_found');
+        if (result.status === 'not_open') refuse(409, 'Items can be added only to a request that was sent and is not closed.', 'not_open');
+        if (result.status === 'no_email') refuse(400, NO_EMAIL[list.recipient], 'no_email');
+        if (result.status === 'too_many') refuse(400, 'That is too many items. Add 40 at most at a time, and 200 to one request.', 'too_many');
+        if (result.status === 'invalid') refuse(400, 'One of the items could not be added. Check its label, category and tag.', 'invalid_items');
+        if (result.status !== 'added') refuse(409, 'The request changed meanwhile, so nothing was added. Refresh, then try again.', 'changed');
+        await writeAudit(deps, log, {
+          actorId, action: 'needs_items_added', ip, userAgent,
+          details: {
+            list_id: list.id, contact_id: list.contact_id, item_count: result.added, reopened: result.reopened, start_link: result.startLink,
+            email_status: result.email === true ? 'sent' : result.email === false ? 'failed' : 'unknown',
+          },
+        });
+        return json(200, { status: 'added', added: result.added, reopened: result.reopened, email_sent: result.email });
+      }
+
       const sent = await sendList(deps, siteUrl, list, actorId, log);
       if (sent.status === 'already_sent') refuse(409, 'This request was already sent.', 'already_sent');
       if (sent.status === 'no_items') refuse(400, 'Add at least one item before sending.', 'no_items');
-      if (sent.status === 'no_email') refuse(400, 'This contact has no email address.', 'no_email');
+      if (sent.status === 'no_email') refuse(400, NO_EMAIL[list.recipient], 'no_email');
       if (sent.status === 'changed') refuse(409, 'The request changed while sending. Review it, then send again.', 'changed');
       if (sent.status === 'gone') refuse(404, 'This request no longer exists.', 'not_found');
       if (sent.status !== 'sent') refuse(409, 'This request can no longer be sent.', 'not_draft');

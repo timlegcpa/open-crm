@@ -3,7 +3,7 @@
 //
 // Off until the owner turns it on (app_settings 'needs_reminders'). A list is due when it
 // is sent, not paused, under the cap, and the interval has passed since it was sent or
-// last reminded. Only a contact with an active portal account is reminded on a schedule:
+// last reminded or added to. Only a person who can already sign in is reminded on a schedule:
 // a start link is minted by a person's send or Remind, never by a timer. A list with
 // nothing left open is skipped, not reminded. Nothing to do is a success.
 //
@@ -44,6 +44,7 @@ export interface DispatchListRow extends NeedsListRow {
   reminders_paused: boolean;
   sent_at: string | null;
   last_reminded_at: string | null;
+  items_added_at: string | null;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -52,10 +53,11 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export function isReminderDue(row: DispatchListRow, settings: ReminderSettings, now: Date): boolean {
   if (row.status !== 'sent' || row.reminders_paused) return false;
   if (row.reminder_count >= settings.max_reminders) return false;
-  const anchor = row.last_reminded_at ?? row.sent_at;
-  if (!anchor) return false;
-  const at = new Date(anchor).getTime();
-  if (!Number.isFinite(at)) return false;
+  // From the newest of the three emails the request has had. A date that cannot be read
+  // makes the list not due, never due at once.
+  const stamps = [row.sent_at, row.last_reminded_at, row.items_added_at].filter((s) => s !== null).map((s) => new Date(s).getTime());
+  if (stamps.length === 0 || !stamps.every(Number.isFinite)) return false;
+  const at = Math.max(...stamps);
   return now.getTime() - at >= settings.interval_days * DAY_MS;
 }
 
@@ -68,8 +70,6 @@ export interface DispatcherDeps {
   loadSettings(): Promise<unknown>;
   /** Every sent list, read in pages. */
   sentLists(): Promise<DispatchListRow[]>;
-  /** Of these contacts, the ones with an active portal account. */
-  activeContacts(contactIds: string[]): Promise<Set<string>>;
   /** Of these contacts, the archived ones. A scheduled reminder never mails them. */
   archivedContacts(contactIds: string[]): Promise<Set<string>>;
   store: NeedsSendStore;
@@ -97,12 +97,12 @@ export function createDispatcherHandler(deps: DispatcherDeps): (req: Request) =>
       if (due.length === 0) return json(200, { ...empty, enabled: true });
 
       const ids = [...new Set(due.map((r) => r.contact_id))];
-      const active = await deps.activeContacts(ids);
       const archived = await deps.archivedContacts(ids);
       const out = { ...empty, due: due.length };
       for (const row of due) {
-        if (!active.has(row.contact_id) || archived.has(row.contact_id)) continue;
+        if (archived.has(row.contact_id)) continue;
         try {
+          if (!(await deps.store.recipientHasLogin(row.contact_id, row.recipient))) continue;
           const result = await remindList(deps.store, deps.siteUrl, row, null, log);
           if (result.status === 'reminded') out.sent++;
           else if (result.status === 'nothing_open') out.skipped_zero_remaining++;

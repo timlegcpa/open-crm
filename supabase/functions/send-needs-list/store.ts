@@ -5,9 +5,9 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { renderEmail } from '../_shared/email-layout.ts';
 import type { OrgIdentity } from '../_shared/organization.ts';
 import type { EmailMessage, SendResult } from '../_shared/outbound.ts';
-import type { ListProgress, NeedsContactRow, NeedsListRow, NeedsSendStore, RecipientCheck, ReminderClaim, SendOutcome } from './handler.ts';
+import type { AddOutcome, ListProgress, NeedsContactRow, NeedsListRow, NeedsSendStore, RecipientCheck, ReminderClaim, SendOutcome } from './handler.ts';
 
-export const LIST_COLUMNS = 'id, contact_id, title, intro_message, status, content_version, reminder_count';
+export const LIST_COLUMNS = 'id, contact_id, title, intro_message, status, content_version, reminder_count, recipient';
 
 export function createNeedsSendStore(deps: {
   server: SupabaseClient;
@@ -22,10 +22,10 @@ export function createNeedsSendStore(deps: {
       return (data as NeedsListRow | null) ?? null;
     },
 
-    async loadContact(contactId) {
-      const { data, error } = await server.from('contacts').select('first_name, email').eq('id', contactId).maybeSingle();
+    async loadRecipient(listId) {
+      const { data, error } = await server.rpc('needs_recipient', { p_list_id: listId });
       if (error) throw error;
-      return (data as NeedsContactRow | null) ?? null;
+      return ((data as NeedsContactRow[] | null) ?? [])[0] ?? null;
     },
 
     async countItems(listId) {
@@ -41,15 +41,10 @@ export function createNeedsSendStore(deps: {
       return row ?? { actionable: 0, fulfilled: 0, required_open: 0 };
     },
 
-    async hasActivePortalAccount(contactId) {
-      const { count, error } = await server
-        .from('client_portal_accounts')
-        .select('id', { count: 'exact', head: true })
-        .eq('contact_id', contactId)
-        .eq('status', 'active')
-        .not('user_id', 'is', null);
+    async recipientHasLogin(contactId, recipient) {
+      const { data, error } = await server.rpc('needs_recipient_has_login', { p_contact_id: contactId, p_recipient: recipient });
       if (error) throw error;
-      return (count ?? 0) > 0;
+      return data === true;
     },
 
     async issueStartLink({ listId, contactId, email, tokenHash, expiresAt, actorId }) {
@@ -87,6 +82,19 @@ export function createNeedsSendStore(deps: {
       });
       if (error) throw error;
       return data as SendOutcome;
+    },
+
+    async addItems(listId, { contactId, email, version, items }) {
+      const { data, error } = await server.rpc('needs_add_items', {
+        p_list_id: listId, p_contact_id: contactId, p_email: email, p_expected_version: version, p_items: items,
+      });
+      if (error) {
+        // The tables' own rules on an item (its kind, a length, a category in use): nothing
+        // was added. Any other failure is not known to have added nothing, so it is thrown.
+        if (/^(22|23)/.test(error.code ?? '')) return { status: 'invalid' };
+        throw error;
+      }
+      return data as AddOutcome;
     },
 
     async recipientCurrent(listId, { contactId, email }) {

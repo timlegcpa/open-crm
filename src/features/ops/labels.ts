@@ -41,6 +41,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   // Requests
   needs_list_sent: 'Request sent',
   needs_list_reminded: 'Request reminder sent',
+  needs_items_added: 'Items added to a request',
   needs_list_deleted: 'Request deleted',
   needs_list_files_deleted: "Deleted request's files removed",
   'needs.reveal_answer': 'Sensitive answer revealed',
@@ -96,6 +97,16 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   mcp_read_request_answers: "Agent read a contact's request answers",
   mcp_list_documents: "Agent listed a contact's documents",
   mcp_read_document_text: 'Agent read a text document',
+  mcp_upload_document: 'Agent uploaded a document',
+  mcp_upload_document_refused: 'Agent upload refused',
+  mcp_move_document: 'Agent moved or renamed a document',
+  mcp_delete_document: 'Agent deleted a document',
+  mcp_delete_document_refused: 'Agent document delete refused',
+  mcp_create_folder: 'Agent made a folder',
+  mcp_move_folder: 'Agent moved or renamed a folder',
+  mcp_delete_folder: 'Agent deleted a folder',
+  mcp_add_to_request: 'Agent added items to a request',
+  mcp_download_request_package: "Agent asked for a request's download link",
   portal_login_email_changed: 'Portal sign-in email changed',
 };
 

@@ -9,6 +9,7 @@
 
 export * from './audit.ts';
 export * from './auth.ts';
+export * from './bank-details.ts';
 export * from './config.ts';
 export * from './crypto.ts';
 export * from './email-layout.ts';

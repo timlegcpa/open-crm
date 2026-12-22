@@ -28,6 +28,7 @@ interface Sent {
   to: string;
   subject: string;
   text: string;
+  key: string;
 }
 
 let db: PGlite;
@@ -53,7 +54,7 @@ const one = async <T>(sql: string, params: unknown[] = []) => (await q<{ r: T }>
 
 function deps(sent: Sent[], over: Partial<NeedsSaveDeps> = {}, status: () => SendResult = () => ({ status: 'sent', channel: 'local', id: null })): NeedsSaveDeps {
   const ownList = async (contactId: string, id: string) =>
-    (await q<never>(`SELECT id, title, status, include_contact_confirm FROM public.needs_lists
+    (await q<never>(`SELECT id, title, status, include_contact_confirm, recipient, submitted_at::text FROM public.needs_lists
                      WHERE id = $1 AND contact_id = $2 AND status <> 'draft'`, [id, contactId]))[0] ?? null;
   return {
     allowedOrigins: ['http://localhost:5173'],
@@ -92,13 +93,13 @@ function deps(sent: Sent[], over: Partial<NeedsSaveDeps> = {}, status: () => Sen
       await q(`SELECT public.needs_release_upload_notice($1, $2)`, [id, stamp]);
     },
     async loadContact(id) {
-      return (await q<never>(`SELECT first_name, last_name, business_name, email FROM public.contacts WHERE id = $1`, [id]))[0] ?? null;
+      return (await q<never>(`SELECT first_name, last_name, business_name, email, spouse_first_name, spouse_email FROM public.contacts WHERE id = $1`, [id]))[0] ?? null;
     },
     ownerEmail: async () => OWNER_EMAIL,
     loadOrg: async () => ORG,
-    async sendEmail({ to, subject, content }) {
+    async sendEmail({ to, subject, content, idempotencyKey }) {
       const text = content.blocks.map((b) => ('text' in b ? b.text : 'url' in b ? `${b.label} ${b.url}` : b.items.join(' '))).join('\n');
-      sent.push({ to, subject, text });
+      sent.push({ to, subject, text, key: idempotencyKey });
       return status();
     },
     async logActivity({ contactId, userId, action, details }) {
@@ -333,5 +334,76 @@ describe('needs-save: contact details', () => {
     });
     expect(await result(await save(racing, { action: 'save_contact', list_id: listId, fields: { phone: '555-0199' } }))).toEqual([409, 'not_open']);
     expect((await q<{ phone: string | null }>(`SELECT phone FROM public.contacts WHERE id = $1`, [CLIENT_CONTACT_ID]))[0].phone).toBe(before);
+  });
+});
+
+describe('needs-save: bank details', () => {
+  // A made-up routing number whose check digit agrees.
+  const BANK = { routing: '1234 5678-0', account: '0001-2345 67', account_type: 'savings' };
+  let bank: string;
+  beforeEach(async () => {
+    bank = await one<string>(`INSERT INTO public.needs_items (list_id, kind, label, sensitive) VALUES ($1, 'bank', 'Where to pay you', true) RETURNING id AS r`, [listId]);
+  });
+  const stored = () => item('answer_text, answer_ciphertext, status', bank);
+
+  it('are checked, written one way and stored only encrypted; null clears them', async () => {
+    expect(await result(await save(deps([]), { action: 'save_answer', item_id: bank, answer: BANK }))).toEqual([200, 'fulfilled']);
+    const row = await stored();
+    expect(row.answer_text).toBeNull();
+    const bytes = fromBytea(row.answer_ciphertext);
+    expect(Buffer.from(bytes).toString('latin1')).not.toContain('123456780');
+    expect(await decryptPii(bytes, PII_KEY)).toBe('Account type: Savings\nRouting number: 123456780\nAccount number: 0001234567');
+    expect(await result(await save(deps([]), { action: 'save_answer', item_id: bank, answer: null }))).toEqual([200, 'pending']);
+    expect((await stored()).answer_ciphertext).toBeNull();
+  });
+
+  it('are refused when any part is wrong, as text, or without the key, storing nothing', async () => {
+    const cases: Array<[unknown, number, string]> = [
+      [{ ...BANK, routing: '123456789' }, 400, 'invalid_bank_details'],
+      [{ ...BANK, routing: '000000000' }, 400, 'invalid_bank_details'],
+      [{ ...BANK, account: '123' }, 400, 'invalid_bank_details'],
+      [{ ...BANK, account: '1'.repeat(18) }, 400, 'invalid_bank_details'],
+      [{ ...BANK, account_type: 'other' }, 400, 'invalid_bank_details'],
+      [{}, 400, 'invalid_bank_details'],
+      ['Routing number: 123456780', 400, 'bad_request'],
+      [[BANK], 400, 'bad_request'],
+      [undefined, 400, 'bad_request'],
+    ];
+    for (const [answer, status, code] of cases) {
+      expect([answer, await result(await save(deps([]), { action: 'save_answer', item_id: bank, answer }))]).toEqual([answer, [status, code]]);
+    }
+    expect(await result(await save(deps([], { piiKey: null }), { action: 'save_answer', item_id: bank, answer: BANK }))).toEqual([503, 'encryption_unavailable']);
+    expect(await stored()).toEqual({ answer_text: null, answer_ciphertext: null, status: 'pending' });
+    // And the three fields are no answer to a question.
+    expect(await result(await save(deps([]), { action: 'save_answer', item_id: question, answer: BANK }))).toEqual([400, 'bad_request']);
+  });
+});
+
+describe('needs-save: the submit emails', () => {
+  const ready = () => q(`DELETE FROM public.needs_items WHERE list_id = $1`, [listId]);
+
+  it("the receipt of a request to the spouse goes to the spouse, or to nobody", async () => {
+    await ready();
+    await q(`UPDATE public.needs_lists SET recipient = 'spouse' WHERE id = $1`, [listId]);
+    await db.query(`UPDATE public.contacts SET spouse_first_name = 'Grace', spouse_email = 'Grace@example.com' WHERE id = $1`, [CLIENT_CONTACT_ID]);
+    const sent: Sent[] = [];
+    await save(deps(sent), { action: 'submit', list_id: listId });
+    expect(sent.map((m) => m.to)).toEqual([OWNER_EMAIL, 'grace@example.com']);
+    expect(sent[1].text).toContain('Hi Grace,');
+    await db.query(`UPDATE public.contacts SET spouse_first_name = NULL, spouse_email = NULL WHERE id = $1`, [CLIENT_CONTACT_ID]);
+    await db.query(`UPDATE public.needs_lists SET status = 'sent', submitted_at = NULL WHERE id = $1`, [listId]);
+    const none: Sent[] = [];
+    await save(deps(none), { action: 'submit', list_id: listId });
+    expect(none.map((m) => m.to)).toEqual([OWNER_EMAIL]);
+  });
+
+  it('a request opened again and submitted again is announced again', async () => {
+    await ready();
+    const sent: Sent[] = [];
+    await save(deps(sent), { action: 'submit', list_id: listId });
+    await db.query(`UPDATE public.needs_lists SET status = 'sent', submitted_at = NULL WHERE id = $1`, [listId]);
+    await save(deps(sent), { action: 'submit', list_id: listId });
+    expect(sent).toHaveLength(4);
+    expect(new Set(sent.map((m) => m.key)).size).toBe(4);
   });
 });

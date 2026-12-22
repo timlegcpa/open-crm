@@ -16,8 +16,9 @@
 //   * Minter and verifier canonicalize ONE snapshot shape, read through one database
 //     function (mcp_request_snapshot): two readers that computed fulfilment differently
 //     would make every token fail to verify, with nothing to diagnose.
-//   * The recipient is bound with the content. send-needs-list mails whatever address
-//     the contact holds; a token over the text alone stayed valid after the address
+//   * The recipient is bound with the content: which person it goes to (the contact, or
+//     their spouse or partner), their name and their address. send-needs-list mails
+//     whatever address the record holds; a token over the text alone stayed valid after the address
 //     changed, and the approved content went somewhere nobody read out.
 //   * Fulfilment is bound because a reminder's one claim is "N items still open".
 //   * Verification is not what makes the send safe on its own: work sits between it and
@@ -33,8 +34,10 @@ import { MIN_SECRET_LENGTH, timingSafeEqual } from '../_shared/secrets.ts';
 /** Exactly what mint emits: validated at every input boundary before any crypto runs. */
 export const REVIEW_TOKEN_RE = /^[0-9a-f]{32}$/;
 
+/** The person a request goes to. `id` is always the contact's, whose request it is. */
 export interface ReviewRecipient {
   id: string;
+  role: 'contact' | 'spouse';
   first_name: string | null;
   last_name: string | null;
   email: string | null;
@@ -62,6 +65,7 @@ export interface ReviewList {
   created_at: string;
   sent_at: string | null;
   content_version: number;
+  recipient: Omit<ReviewRecipient, 'id'>;
   items: ReviewItem[];
 }
 
@@ -90,6 +94,7 @@ export function canonicalRequest(list: ReviewList, recipient: ReviewRecipient): 
     .sort();
   return JSON.stringify([
     String(recipient.id ?? ''),
+    String(recipient.role ?? ''),
     String(recipient.email ?? '').trim().toLowerCase(),
     String(recipient.first_name ?? ''),
     String(recipient.last_name ?? ''),

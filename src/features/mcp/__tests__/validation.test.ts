@@ -180,7 +180,8 @@ describe('the tool handlers refuse bad input before any database call', () => {
       vocabulary: async () => VOCAB,
       budget: { sends: 0 },
       review: createReviewSigner('test-review-secret-0123456789abcdef'),
-      outward: { send: outwardCalls, remind: outwardCalls, receipt: outwardCalls, alert: outwardCalls },
+      siteUrl: 'https://crm.example.com',
+      outward: { send: outwardCalls, remind: outwardCalls, add: outwardCalls, receipt: outwardCalls, alert: outwardCalls },
       log: { error() {}, warn() {}, info() {} },
     };
   }
@@ -318,7 +319,7 @@ describe('the tool handlers refuse bad input before any database call', () => {
     expect(c.outwardCalls).not.toHaveBeenCalled();
   });
 
-  it.each(['send_request', 'remind_request'])('%s checks the spent send budget before anything else', async (name) => {
+  it.each(['send_request', 'remind_request', 'add_to_request'])('%s checks the spent send budget before anything else', async (name) => {
     const c = ctx();
     c.budget.sends = 1;
     const result = await callTool(name, { list_id: 'nope' }, c);
@@ -334,8 +335,22 @@ describe('the tool handlers refuse bad input before any database call', () => {
     expect(c.rpc).toHaveBeenCalledWith('mcp_create_request', {
       p_contact_id: ID, p_title: 'Onboarding', p_intro: null,
       p_items: [{ kind: 'document', label: 'Contract', description: null, required: true, sensitive: false, category: 'contract', tag: 'general', sort_order: 0 }],
-      p_actor: ID, p_ip: null, p_user_agent: null,
+      p_recipient: null, p_actor: ID, p_ip: null, p_user_agent: null,
     });
+  });
+
+  it('bank details are always sent as sensitive, and a recipient only as one of the two', async () => {
+    const c = ctx();
+    c.rpc.mockResolvedValueOnce({ data: { id: ID }, error: null });
+    await callTool('create_request', { contact_id: ID, title: 'T', recipient: 'spouse', items: [{ label: 'Pay', kind: 'bank', sensitive: false }] }, c);
+    expect(c.rpc).toHaveBeenCalledWith('mcp_create_request', expect.objectContaining({
+      p_recipient: 'spouse', p_items: [expect.objectContaining({ kind: 'bank', sensitive: true })],
+    }));
+    for (const recipient of ['both', 'grace@example.com', true, '']) {
+      const r = ctx();
+      expect((await callTool('create_request', { contact_id: ID, title: 'T', recipient, items: [ITEM] }, r)).isError).toBe(true);
+      expect(r.rpc).not.toHaveBeenCalled();
+    }
   });
 
   it('create takes a phone alone, and a blank address is an absent one', async () => {

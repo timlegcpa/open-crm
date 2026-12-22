@@ -12,15 +12,18 @@ const OWNER_ONLY =
 
 export const allowlist: DomainAllowlist = {
   authenticatedCallable: [
-    'needs_owner_save_draft(uuid,uuid,integer,text,text,boolean,jsonb)',
+    'needs_owner_save_draft(uuid,uuid,integer,text,text,boolean,jsonb,text)',
     'needs_owner_delete_list(uuid)',
   ],
   definerWriteExempt: {
-    'needs_owner_save_draft(uuid,uuid,integer,text,text,boolean,jsonb)': OWNER_ONLY,
+    'needs_owner_save_draft(uuid,uuid,integer,text,text,boolean,jsonb,text)': OWNER_ONLY,
     'needs_owner_delete_list(uuid)': OWNER_ONLY,
   },
   serverRpcs: [
     'needs_list_progress(uuid[])',
+    'needs_recipient(uuid)',
+    'needs_recipient_has_login(uuid,text)',
+    'needs_add_items(uuid,uuid,text,integer,jsonb)',
     'needs_replace_draft(uuid,text,jsonb,text,uuid,boolean)',
     'needs_delete_draft(uuid,uuid,integer,uuid,inet,text)',
     'needs_recipient_current(uuid,uuid,text)',

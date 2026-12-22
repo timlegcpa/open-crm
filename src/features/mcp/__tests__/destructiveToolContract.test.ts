@@ -1,11 +1,11 @@
 // The safety contract of the connector's destructive tools, mechanized over the source.
 //
-// Fourteen tools need the user's explicit go-ahead (confirmed_with_user): delete_quote,
+// Fifteen tools need the user's explicit go-ahead (confirmed_with_user): delete_quote,
 // delete_request, delete_note, delete_document and delete_folder, which destroy a row;
 // upload_document, which puts a file in front of a contact; update_contact and update_note,
 // which overwrite what was recorded; accept_quote, which turns a proposal into live work;
-// correct_contact_email, which moves a routing address; send_request and remind_request,
-// which email a client and cannot be recalled; and close_request and accept_request, which
+// correct_contact_email, which moves a routing address; send_request, remind_request and
+// add_to_request, which email a client and cannot be recalled; and close_request and accept_request, which
 // change what the client sees and can do. No tool changes a portal sign-in address: the
 // go-ahead is a flag the model sets, and the connector reads text clients wrote. The three request tools also need a review token, checked against the request
 // as it stands, and the two outward ones spend the one client email an HTTP request
@@ -113,16 +113,17 @@ const required = requiredByTool(SOURCE);
 const bodies = handlerBodies(SOURCE);
 /** The tools that act only on the user's explicit go-ahead. Every delete_* tool must be one. */
 const CONFIRMED = [
-  'accept_quote', 'accept_request', 'close_request', 'correct_contact_email', 'delete_document',
+  'accept_quote', 'accept_request', 'add_to_request', 'close_request', 'correct_contact_email', 'delete_document',
   'delete_folder', 'delete_note', 'delete_quote', 'delete_request', 'remind_request', 'send_request', 'update_contact',
   'update_note', 'upload_document',
 ];
 /** The tools that email a client. Each spends the per-request send budget. */
-const OUTWARD = ['remind_request', 'send_request'];
+const OUTWARD = ['add_to_request', 'remind_request', 'send_request'];
+const ACT: Record<string, string> = { add_to_request: 'ctx.outward.add(', remind_request: 'ctx.outward.remind(', send_request: 'ctx.outward.send(' };
 /** The tools that act on a request someone read: each takes and verifies a review token. */
-const REVIEWED = ['delete_request', 'remind_request', 'send_request', 'update_request'];
+const REVIEWED = ['add_to_request', 'delete_request', 'remind_request', 'send_request', 'update_request'];
 /** The tools that record every refusal (through one `refuse` bound to their own action). */
-const REFUSING = ['delete_request', 'remind_request', 'send_request'];
+const REFUSING = ['add_to_request', 'delete_request', 'remind_request', 'send_request'];
 /** The body with its leading `const refuse = ...;` binding removed: what runs first. */
 const afterRefuse = (body: string) => body.replace(/^\{\s*/, '').replace(/^const refuse = [^\n]*\n\s*/, '');
 const destructive = Object.keys(required).filter((n) => n.startsWith('delete_'));
@@ -130,7 +131,7 @@ const confirming = Object.keys(required).filter((n) => required[n].includes('con
 
 describe('the destructive tool contract', () => {
   it('finds every tool and the guarded ones (the parser still works)', () => {
-    expect(Object.keys(required)).toHaveLength(37);
+    expect(Object.keys(required)).toHaveLength(39);
     expect(Object.keys(bodies).sort()).toEqual(Object.keys(required).sort());
     expect(destructive.sort()).toEqual(['delete_document', 'delete_folder', 'delete_note', 'delete_quote', 'delete_request']);
     for (const tool of destructive) expect(CONFIRMED).toContain(tool);
@@ -193,7 +194,9 @@ describe('the destructive tool contract', () => {
 
   it.each(REVIEWED)('%s requires a review token and verifies it against the request as stored', (tool) => {
     expect(required[tool]).toEqual(
-      tool === 'update_request' ? ['list_id', 'contact_id', 'review_token', 'title', 'items'] : ['list_id', 'contact_id', 'review_token', 'confirmed_with_user'],
+      tool === 'update_request' ? ['list_id', 'contact_id', 'review_token', 'title', 'items']
+        : tool === 'add_to_request' ? ['list_id', 'contact_id', 'review_token', 'items', 'confirmed_with_user']
+        : ['list_id', 'contact_id', 'review_token', 'confirmed_with_user'],
     );
     const body = bodies[tool];
     expect(body).toContain('reviewToken(args.review_token)');
@@ -212,9 +215,9 @@ describe('the destructive tool contract', () => {
     expect(afterRefuse(body).startsWith('if (ctx.budget.sends >= MAX_SENDS_PER_REQUEST)')).toBe(true);
     expect(at('ctx.review.verify(')).toBeLessThan(at('ctx.budget.sends++'));
     expect(at('args.confirmed_with_user !== true')).toBeLessThan(at('ctx.budget.sends++'));
-    expect(at('ctx.budget.sends++')).toBeLessThan(at(`ctx.outward.${tool === 'send_request' ? 'send' : 'remind'}(`));
+    expect(at('ctx.budget.sends++')).toBeLessThan(at(ACT[tool]));
     // The attempt row is written, and checked, before anything goes out.
-    expect(at(`if (!(await attemptRow(ctx, 'mcp_${tool}'`)).toBeLessThan(at(`ctx.outward.${tool === 'send_request' ? 'send' : 'remind'}(`));
+    expect(at(`if (!(await attemptRow(ctx, 'mcp_${tool}'`)).toBeLessThan(at(ACT[tool]));
   });
 
   it.each(REFUSING)('%s records its refusals under its own action, never returning a bare tool error', (tool) => {
@@ -245,6 +248,7 @@ describe('the destructive tool contract', () => {
     expect(bodies.send_request).toContain('version: list.content_version, email: contact.email');
     expect(bodies.remind_request).toContain('version: list.content_version, email: contact.email');
     expect(bodies.remind_request).toContain("ctx.db.rpc('mcp_claim_reminder'");
+    expect(bodies.add_to_request).toContain('version: list.content_version, email: contact.email');
     for (const tool of OUTWARD) expect(bodies[tool]).toContain(`auditDelegated(ctx, 'mcp_${tool}'`);
   });
 
@@ -315,7 +319,7 @@ describe('the destructive tool contract', () => {
 });
 
 /** The tools that put new content in front of a contact the moment they run. */
-const OPEN_WORLD = ['upload_document'];
+const OPEN_WORLD = ['add_to_request', 'upload_document'];
 
 describe('the tool annotations', () => {
   type Hints = { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
@@ -325,9 +329,9 @@ describe('the tool annotations', () => {
     for (const t of TOOLS) expect([t.name, hints[t.name]?.openWorldHint]).toEqual([t.name, OPEN_WORLD.includes(t.name)]);
   });
 
-  it('only the eight reads are read-only', () => {
+  it('only the nine reads are read-only', () => {
     expect(TOOLS.filter((t) => hints[t.name]?.readOnlyHint === true).map((t) => t.name).sort()).toEqual([
-      'get_contact', 'list_board', 'list_documents', 'list_open_requests', 'list_requests', 'read_document_text',
+      'download_request_package', 'get_contact', 'list_board', 'list_documents', 'list_open_requests', 'list_requests', 'read_document_text',
       'read_request_answers', 'search_contacts',
     ]);
   });

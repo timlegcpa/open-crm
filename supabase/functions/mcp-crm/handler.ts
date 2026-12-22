@@ -186,7 +186,7 @@ export function createMcpCrmEndpoints(deps: McpCrmDeps) {
         })());
       const ctx = {
         db: deps.db, privileged: deps.privileged, actor: grant.actor, ip, userAgent, vocabulary, budget: { sends: 0 },
-        review: deps.review, outward: deps.outward, log, sleep: deps.sleep,
+        review: deps.review, outward: deps.outward, log, sleep: deps.sleep, siteUrl: deps.siteUrl,
       };
       let toolCalls = 0;
       const responses: unknown[] = [];

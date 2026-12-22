@@ -17,7 +17,7 @@ const outbound = createOutbound({ env: readOutboundEnv((name) => Deno.env.get(na
 async function ownList(contactId: string, listId: string): Promise<ClientListRow | null> {
   const { data, error } = await server
     .from('needs_lists')
-    .select('id, title, status, include_contact_confirm')
+    .select('id, title, status, include_contact_confirm, recipient, submitted_at')
     .eq('id', listId)
     .eq('contact_id', contactId)
     .neq('status', 'draft')
@@ -104,7 +104,7 @@ Deno.serve(
     },
 
     async loadContact(contactId) {
-      const { data, error } = await server.from('contacts').select('first_name, last_name, business_name, email').eq('id', contactId).maybeSingle();
+      const { data, error } = await server.from('contacts').select('first_name, last_name, business_name, email, spouse_first_name, spouse_email').eq('id', contactId).maybeSingle();
       if (error) throw error;
       return (data as NeedsContactNames | null) ?? null;
     },
