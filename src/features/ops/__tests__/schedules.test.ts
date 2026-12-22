@@ -89,12 +89,13 @@ describe('supabase/schedules.sql', () => {
     expect(scheduleProblems(SQL)).toEqual([]);
   });
 
-  it('enqueues every job-runner kind once a day, and ticks every minute', () => {
+  it('enqueues every job-runner kind once, checks faxes every five minutes, and ticks every minute', () => {
     const enqueued = jobs.flatMap((j) => {
       const m = ENQUEUE.exec(code(j.command));
       return m ? [`${m[1]}:${m[2]}`] : [];
     });
     expect(enqueued.sort()).toEqual([...JOB_KINDS].sort());
+    expect(jobs.find((j) => j.name === 'open-crm-fax-sync')?.when).toBe('*/5 * * * *');
     const tick = jobs.find((j) => /net\.http_post/.test(j.command));
     expect(tick?.when).toBe('* * * * *');
     expect(tick?.command).toContain("v_url || '/functions/v1/job-runner'");

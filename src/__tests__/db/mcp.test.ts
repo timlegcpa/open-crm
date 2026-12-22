@@ -223,6 +223,9 @@ const SERVER_FUNCTIONS = [
   'mcp_read_request_answers(uuid,uuid,uuid,text,text)',
   'mcp_list_documents(uuid,integer,uuid,text,text)',
   'mcp_read_document(uuid,uuid,text,text)',
+  // 0021_faxes.
+  'mcp_list_faxes(integer,uuid,text,text)',
+  'mcp_preview_fax(uuid,uuid,text,uuid,text,text)',
 ];
 const OWNER_FUNCTIONS = ['mcp_list_grants()', 'mcp_revoke_grant(uuid)'];
 
