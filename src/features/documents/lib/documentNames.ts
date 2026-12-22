@@ -1,4 +1,5 @@
 import { ALLOWED_UPLOAD_MIME_TYPES, MAX_UPLOAD_BYTES, verifyMagicBytes } from '../../../../supabase/functions/_shared/magic-bytes';
+import { officeFileRefused } from '../../../../supabase/functions/_shared/office-file';
 
 /** `max` is 255 for a file; a folder passes 100, the folder-name CHECK's bound. */
 export function validateName(name: string, max = 255): string | null {
@@ -62,6 +63,8 @@ export const MAX_FILE_SIZE = MAX_UPLOAD_BYTES;
 /** Text has no signature, so its check reads the whole file; every other type, its first bytes. */
 const SIGNATURE_BYTES = 16;
 const TEXT_TYPES = new Set(['text/csv', 'text/plain']);
+/** Word and Excel files are read whole: macros and passwords sit past the first bytes. */
+const OFFICE_TYPES = new Set(ALLOWED_UPLOAD_MIME_TYPES.filter((t) => /word|excel|officedocument/.test(t)) as string[]);
 
 async function bytesMatchType(f: File): Promise<boolean> {
   const slice = TEXT_TYPES.has(f.type) ? f : f.slice(0, SIGNATURE_BYTES);
@@ -93,6 +96,10 @@ export async function validateUploadFiles(
     }
     if (!(await bytesMatchType(f))) {
       rejected.push({ file: f, reason: 'the content does not match its type' });
+      continue;
+    }
+    if (OFFICE_TYPES.has(f.type) && (await officeFileRefused(f.type, await f.arrayBuffer()))) {
+      rejected.push({ file: f, reason: 'it holds macros, is locked with a password, or cannot be read; save a plain copy or a PDF' });
       continue;
     }
     accepted.push(f);

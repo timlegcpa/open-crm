@@ -63,7 +63,7 @@ import type { VERIFY_DOCUMENT_ERRORS, VerifyDocumentRequest, VerifyDocumentRespo
 import type { VOID_ENVELOPE_ERRORS, VoidEnvelopeRequest, VoidEnvelopeResponse } from '../../../supabase/functions/esign-void-envelope/handler';
 
 /** A zod schema whose parsed value is exactly the server's type. */
-type Answer<T> = z.ZodType<T, z.ZodTypeDef, unknown>;
+type Answer<T> = z.ZodType<T, unknown>;
 
 /** Compile time: the list names every member of the union (and, typed U[], nothing else). */
 type Covers<L extends readonly string[], U extends string> = [Exclude<U, L[number]>] extends [never] ? L : never;
