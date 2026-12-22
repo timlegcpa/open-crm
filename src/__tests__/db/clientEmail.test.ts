@@ -256,7 +256,7 @@ describe('an address the assistant set', () => {
   });
 
   const rowMark = async (tx: Tx, email: string, id = mine) =>
-    (await tx.query<{ r: boolean }>(`SELECT public.contact_address_unconfirmed($1, $2) AS r`, [id, email])).rows[0].r;
+    (await tx.query<{ r: boolean }>(`SELECT NOT public.contact_address_vouched($1, $2) AS r`, [id, email])).rows[0].r;
 
   it('a lead form\'s address is marked, and nothing the connector prepares goes there', async () => {
     await session(db, asServer, async (tx) => {
@@ -309,7 +309,21 @@ describe('an address the assistant set', () => {
       const lead = (await tx.query<{ id: string }>(
         `INSERT INTO public.contacts (first_name, email, source) VALUES ('Old', 'old-lead@example.test', 'lead_intake') RETURNING id`)).rows[0].id;
       expect([await rowMark(tx, 'mine@example.test'), await rowMark(tx, 'early@example.test'), await rowMark(tx, 'old-lead@example.test', lead)]).toEqual([false, false, false]);
+      // From 1.0: one the assistant set and the owner replaced, one it tried and was refused.
+      const old = async (name: string, action: string, details: object) => {
+        const id = (await tx.query<{ id: string }>(`INSERT INTO public.contacts (first_name, email, spouse_email) VALUES ($1, $1 || '@planted.test', $1 || '@spouse.test') RETURNING id`, [name])).rows[0].id;
+        await tx.query(`UPDATE public.contacts SET email = $2 WHERE id = $1`, [id, `${name}@right.test`]);
+        await tx.query(`INSERT INTO public.audit_logs (user_id, action, details) VALUES ($1, $2, $3)`, [OWNER_ID, action, JSON.stringify({ source: 'mcp', contact_id: id, ...details })]);
+        return async () => [await rowMark(tx, `${name}@planted.test`, id), await rowMark(tx, `${name}@right.test`, id), await rowMark(tx, `${name}@spouse.test`, id)];
+      };
+      const corrected = await old('corrected', 'mcp_correct_contact_email', { had_previous: true });
+      const refused = await old('refused', 'mcp_correct_contact_email', { outcome: 'stale' });
+      const created = await old('created', 'mcp_create_contact', { fields: ['email', 'first_name'] });
+      const spouse = await old('spouse', 'mcp_update_contact', { fields: ['spouse_email'], outcome: 'updated' });
+      const phone = await old('phone', 'mcp_update_contact', { fields: ['phone'], outcome: 'updated' });
       await tx.exec(upgrade);
+      expect([await corrected(), await refused(), await created(), await spouse(), await phone()]).toEqual([
+        [true, true, false], [false, false, false], [true, true, false], [false, false, true], [false, false, false]]);
       expect([await rowMark(tx, 'mine@example.test'), await rowMark(tx, 'early@example.test'), await rowMark(tx, 'old-lead@example.test', lead)]).toEqual([true, true, true]);
     });
   });

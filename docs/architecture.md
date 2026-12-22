@@ -155,7 +155,7 @@ another address becomes the default. Only the owner clears it
 emails to `contacts.email`, and every step of a start link, asks
 `contact_email_unconfirmed(contact_id)` in the database. New code of that kind must ask it too, and
 a new connector function that writes the address must set the mark. Portal invitations and envelopes,
-which can go to any address on the list, ask `contact_address_unconfirmed(contact_id, email)`.
+which can go to any address on the list, ask `contact_address_vouched(contact_id, email)`.
 
 ## Background work: jobs and the job runner
 

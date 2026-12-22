@@ -103,6 +103,10 @@ describe('esign-send-envelope', () => {
     const res = await send(draft.envelopeId);
     expect(res.status).toBe(400);
     expect((await res.json()).validation).toEqual([expect.stringContaining('press Confirm address')]);
+    // The owner corrects the contact and removes that address; the draft still holds it.
+    await w.q(`UPDATE public.contacts SET email = 'right@example.com' WHERE id = $1`, [contactId]);
+    await w.q(`DELETE FROM public.contact_emails WHERE contact_id = $1 AND email = 'planted@example.com'`, [contactId]);
+    expect((await send(draft.envelopeId)).status).toBe(400);
     expect(w.emails.length).toBe(before);
   });
 

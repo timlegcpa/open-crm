@@ -11,7 +11,7 @@
 --     the list's row too, and stays there.
 --   * A portal invitation, which opens everything the contact has, did not ask.
 --
--- The owner's e-sign send and resend ask contact_address_unconfirmed too (their handlers).
+-- The owner's e-sign send and resend ask contact_address_vouched too (their handlers).
 -- A group email does not: it is the owner's own text and opens nothing.
 
 ALTER TABLE public.contact_emails ADD COLUMN unconfirmed_since timestamptz;
@@ -71,25 +71,27 @@ CREATE TRIGGER trg_contacts_sync_to_marks
   AFTER INSERT OR UPDATE OF email, spouse_email, email_unconfirmed_since, spouse_email_unconfirmed_since ON public.contacts
   FOR EACH ROW EXECUTE FUNCTION public.sync_contact_marks_to_emails();
 
--- Whether an address on a contact's list, the contact's own or the spouse's, is one the
--- owner has not vouched for.
-CREATE FUNCTION public.contact_address_unconfirmed(p_contact_id uuid, p_email text)
+-- Whether an address is on a contact's list, as the contact's own or the spouse's, with
+-- nothing unconfirmed about it. It asks for the row, not only for no mark: an envelope or an
+-- invitation made earlier may hold an address the owner has since corrected or removed, and
+-- the mark went with the row.
+CREATE FUNCTION public.contact_address_vouched(p_contact_id uuid, p_email text)
 RETURNS boolean
 LANGUAGE sql
 STABLE
 SET search_path = ''
 AS $$
-  SELECT EXISTS (
-    SELECT 1 FROM public.contact_emails e
-     WHERE e.contact_id = p_contact_id AND lower(e.email) = lower(btrim(p_email)) AND e.unconfirmed_since IS NOT NULL);
+  SELECT COALESCE(bool_and(e.unconfirmed_since IS NULL), false)
+    FROM public.contact_emails e
+   WHERE e.contact_id = p_contact_id AND lower(e.email) = lower(btrim(p_email));
 $$;
 
 REVOKE ALL ON FUNCTION
   public.contact_emails_keep_mark(),
   public.sync_contact_marks_to_emails(),
-  public.contact_address_unconfirmed(uuid, text)
+  public.contact_address_vouched(uuid, text)
 FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.contact_address_unconfirmed(uuid, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.contact_address_vouched(uuid, text) TO service_role;
 
 -- As in 0011; the address a form sent is marked.
 CREATE OR REPLACE FUNCTION public.lead_intake_record(
@@ -188,7 +190,7 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'portal_invite_email_not_on_contact';
   END IF;
-  IF public.contact_address_unconfirmed(p_contact_id, p_email) THEN
+  IF NOT public.contact_address_vouched(p_contact_id, p_email) THEN
     RAISE EXCEPTION 'portal_invite_address_unconfirmed';
   END IF;
   IF public.portal_invite_throttled(p_contact_id) THEN
@@ -246,7 +248,7 @@ BEGIN
   IF v_account.user_id IS NOT NULL THEN
     RAISE EXCEPTION 'portal_account_has_login';
   END IF;
-  IF public.contact_address_unconfirmed(v_contact, v_account.invited_email) THEN
+  IF NOT public.contact_address_vouched(v_contact, v_account.invited_email) THEN
     RAISE EXCEPTION 'portal_invite_address_unconfirmed';
   END IF;
   IF public.portal_invite_throttled(v_contact) THEN
@@ -276,12 +278,26 @@ UPDATE public.contacts c SET email_unconfirmed_since = now()
  WHERE c.source = 'lead_intake' AND c.email IS NOT NULL AND c.email_unconfirmed_since IS NULL
    AND NOT EXISTS (SELECT 1 FROM public.client_portal_accounts a WHERE a.contact_id = c.id AND a.status = 'active');
 
--- Marks set between 0019 or 0022 and this migration, carried to their rows.
-UPDATE public.contact_emails e SET unconfirmed_since = c.email_unconfirmed_since
+-- Addresses the connector set before there was a mark, from its audit rows: a refused call has
+-- an outcome other than 'updated'. A portal sign-in does not clear these: before the mark, a
+-- request to such an address could have created it.
+UPDATE public.contacts c SET email_unconfirmed_since = now()
+ WHERE c.email_unconfirmed_since IS NULL AND EXISTS (
+   SELECT 1 FROM public.audit_logs a
+    WHERE a.details ->> 'contact_id' = c.id::text
+      AND ((a.action = 'mcp_correct_contact_email' AND NOT a.details ? 'outcome')
+        OR (a.action = 'mcp_create_contact' AND a.details -> 'fields' ? 'email')));
+UPDATE public.contacts c SET spouse_email_unconfirmed_since = now()
+ WHERE c.spouse_email_unconfirmed_since IS NULL AND EXISTS (
+   SELECT 1 FROM public.audit_logs a
+    WHERE a.details ->> 'contact_id' = c.id::text
+      AND a.action = 'mcp_update_contact' AND a.details -> 'fields' ? 'spouse_email'
+      AND COALESCE(a.details ->> 'outcome', 'updated') = 'updated');
+
+-- Every address already on a marked contact's list, not only the default: one the connector
+-- set may have been replaced since, and nothing says which row was whose.
+UPDATE public.contact_emails e
+   SET unconfirmed_since = CASE e.kind WHEN 'primary' THEN c.email_unconfirmed_since ELSE c.spouse_email_unconfirmed_since END
   FROM public.contacts c
- WHERE e.contact_id = c.id AND e.kind = 'primary' AND e.unconfirmed_since IS NULL
-   AND c.email_unconfirmed_since IS NOT NULL AND lower(e.email) = lower(btrim(c.email));
-UPDATE public.contact_emails e SET unconfirmed_since = c.spouse_email_unconfirmed_since
-  FROM public.contacts c
- WHERE e.contact_id = c.id AND e.kind = 'spouse' AND e.unconfirmed_since IS NULL
-   AND c.spouse_email_unconfirmed_since IS NOT NULL AND lower(e.email) = lower(btrim(c.spouse_email));
+ WHERE e.contact_id = c.id AND e.unconfirmed_since IS NULL
+   AND CASE e.kind WHEN 'primary' THEN c.email_unconfirmed_since ELSE c.spouse_email_unconfirmed_since END IS NOT NULL;

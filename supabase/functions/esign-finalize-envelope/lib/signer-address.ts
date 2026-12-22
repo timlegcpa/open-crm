@@ -1,9 +1,9 @@
-// An address an AI assistant or a lead form set, which the owner has not vouched for (0027):
-// an envelope carries a document, so none goes there.
+// An address the owner has not vouched for: an AI assistant or a lead form set it, or it is
+// no longer on the contact (0027). An envelope carries a document, so none goes there.
 import { call, type EsignDb } from './db.ts';
 
-export const addressUnconfirmed = (db: EsignDb, contactId: string, email: string): Promise<boolean> =>
-  call<boolean>(db, 'contact_address_unconfirmed', { p_contact_id: contactId, p_email: email });
+export const addressVouched = (db: EsignDb, contactId: string, email: string): Promise<boolean> =>
+  call<boolean>(db, 'contact_address_vouched', { p_contact_id: contactId, p_email: email });
 
-export const addressUnconfirmedText = (email: string): string =>
-  `An AI assistant or a lead form set the address ${email}. Open the contact, check it and press Confirm address, then send again.`;
+export const addressNotVouchedText = (email: string): string =>
+  `The address ${email} is not confirmed on the contact: an AI assistant or a lead form set it, or it was removed since. Open the contact and press Confirm address, or use the address that is there now.`;

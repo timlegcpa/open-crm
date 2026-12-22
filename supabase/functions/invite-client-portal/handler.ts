@@ -69,7 +69,7 @@ export function inviteRefusal(err: unknown): HttpError | null {
   if (message.includes('portal_account_staff_user')) return new HttpError(409, 'That sign-in belongs to the owner.', 'staff_user');
   if (message.includes('portal_invite_throttled')) return new HttpError(429, 'Three invitations went to this contact in the last day. Try again tomorrow.', 'invite_throttled');
   if (message.includes('portal_invite_email_not_on_contact')) return new HttpError(400, 'That address is not one of this contact\'s.', 'email_not_on_contact');
-  if (message.includes('portal_invite_address_unconfirmed')) return new HttpError(409, 'An AI assistant or a lead form set this address. Open the contact, check it and press Confirm address, then invite again. If it is not the default address, remove it and add it yourself.', 'address_unconfirmed');
+  if (message.includes('portal_invite_address_unconfirmed')) return new HttpError(409, 'This address is not confirmed on the contact: an AI assistant or a lead form set it, or it was removed since. Open the contact and press Confirm address, then invite again. If it is not the default address, remove it and add it yourself.', 'address_unconfirmed');
   if (message.includes('portal_account_not_found')) return new HttpError(404, 'That portal account no longer exists.', 'not_found');
   if (message.includes('portal_account_not_reinvitable')) return new HttpError(409, 'That account is active. Deactivate it before inviting again.', 'not_reinvitable');
   if (message.includes('portal_account_has_login')) return new HttpError(409, 'That account still has a sign-in. Try again.', 'has_login');
