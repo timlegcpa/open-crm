@@ -56,6 +56,7 @@ import {
 } from '../lib/documentWorkstation';
 import { isAnnotatable, isZoomableMime } from '../viewer/mime';
 import WorkstationRail from './WorkstationRail';
+import { SendAsFaxButton } from '@/features/fax/SendAsFaxButton';
 import SendForSignatureButton from './SendForSignatureButton';
 import MoveDialog from '../explorer/MoveDialog';
 import type { DialogTarget } from '../explorer/useExplorerState';
@@ -595,6 +596,7 @@ export default function DocumentWorkstation({
         )}
 
         {activeDoc && <SendForSignatureButton contactId={contactId} documentId={activeDoc.id} mimeType={activeDoc.mimeType} />}
+        {activeDoc && <SendAsFaxButton key={activeDoc.id} contactId={contactId} documentId={activeDoc.id} name={activeDoc.name} mimeType={activeDoc.mimeType} />}
 
         {activeDoc && (
           <Button

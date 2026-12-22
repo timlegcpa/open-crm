@@ -7,6 +7,7 @@ const NewGroupEmailPage = lazyNamed(() => import('./pages'), 'NewGroupEmailPage'
 const CampaignPage = lazyNamed(() => import('./pages'), 'CampaignPage');
 const UnsubscribePage = lazyNamed(() => import('./public/UnsubscribePage'), 'UnsubscribePage');
 const GroupEmailHistory = lazyNamed(() => import('./GroupEmailHistory'), 'GroupEmailHistory');
+const ClientEmailHistory = lazyNamed(() => import('./ClientEmailHistory'), 'ClientEmailHistory');
 
 export const manifest: FeatureManifest = {
   id: 'email',
@@ -17,5 +18,8 @@ export const manifest: FeatureManifest = {
     { path: 'email/:id', element: <CampaignPage /> },
   ],
   publicRoutes: [{ path: 'unsubscribe', element: <UnsubscribePage /> }],
-  contactActivityCards: [{ key: 'group-email', order: 10, Component: GroupEmailHistory }],
+  contactActivityCards: [
+    { key: 'client-email', order: 5, Component: ClientEmailHistory },
+    { key: 'group-email', order: 10, Component: GroupEmailHistory },
+  ],
 };

@@ -49,7 +49,7 @@ import {
 import { BOUNDED_PAGE, NAV_SECTIONS, type OwnerNavItem, type WorkspaceRouteHandle } from '@/features/types';
 
 const FEATURES_DIR = path.resolve(__dirname, '..', 'features');
-const DOMAINS = ['board', 'crm', 'documents', 'email', 'esign', 'marketing', 'mcp', 'messages', 'ops', 'portal', 'requests', 'settings'];
+const DOMAINS = ['board', 'crm', 'documents', 'email', 'esign', 'fax', 'marketing', 'mcp', 'messages', 'ops', 'portal', 'requests', 'settings'];
 
 /** Every route with its full path from the root of its list ('' for an index route). */
 function flatten(routes: readonly RouteObject[], parent = ''): Array<{ route: RouteObject; full: string }> {
@@ -76,7 +76,7 @@ const ROUTE_LISTS: Record<string, RouteObject[]> = {
 };
 
 describe('feature registry', () => {
-  it('lists each of the twelve feature folders once, by folder name', () => {
+  it('lists each of the thirteen feature folders once, by folder name', () => {
     const folders = readdirSync(FEATURES_DIR, { withFileTypes: true })
       .filter((d) => d.isDirectory() && existsSync(path.join(FEATURES_DIR, d.name, 'manifest.tsx')))
       .map((d) => d.name)
@@ -179,6 +179,7 @@ describe('feature registry', () => {
       portalRequest: [{ args: ['r-1'], audience: 'portal' }],
       portalSign: [{ args: [], audience: 'portal' }],
       portalProfile: [{ args: [], audience: 'portal' }],
+      faxes: [{ args: [], audience: 'owner' }],
       forgotPassword: [{ args: [], audience: 'public' }],
     };
     expect(Object.keys(cases).sort()).toEqual(Object.keys(links).sort());
