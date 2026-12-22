@@ -1,11 +1,12 @@
-import { CheckSquare, FileUp, Info, Lock, MessageSquareText } from 'lucide-react';
-import type { DraftItem, ItemKind } from '../lib/requests';
+import { CheckSquare, FileUp, Info, Landmark, Lock, MessageSquareText } from 'lucide-react';
+import { isSensitive, type DraftItem, type ItemKind } from '../lib/requests';
 
 export const KIND_ICONS: Record<ItemKind, typeof FileUp> = {
   document: FileUp,
   question: MessageSquareText,
   todo: CheckSquare,
   info: Info,
+  bank: Landmark,
 };
 
 /** What the client will see, before it is sent: the title, the message and each item, read only. */
@@ -38,7 +39,7 @@ export function RequestPreview({
                   {item.kind !== 'info' && !item.required && <span className="ml-1.5 text-[12px] font-normal text-muted-foreground">(optional)</span>}
                 </p>
                 {item.description.trim() && <p className="whitespace-pre-wrap break-words text-[13px] text-muted-foreground">{item.description.trim()}</p>}
-                {item.kind === 'question' && item.sensitive && (
+                {isSensitive(item.kind, item.sensitive) && (
                   <p className="mt-1 flex items-center gap-1 text-[12px] text-muted-foreground">
                     <Lock className="h-3 w-3" aria-hidden /> The answer is stored encrypted.
                   </p>

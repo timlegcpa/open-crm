@@ -264,22 +264,28 @@ conversation before they act; every call is recorded in the audit log.
 | --- | --- |
 | `search_contacts`, `get_contact` | Find a contact by name, email, phone or business (archived contacts are left out) and read the whole record: spouse, mailing address, source, tier, every address and the portal accounts. |
 | `create_contact` | A new contact from an email or a phone number, with an optional stage and lead source. |
-| `update_contact` | Any detail but the email: names, phone, business name, the spouse's details, mailing address, source and tier. |
+| `update_contact` | Any detail but the email: names, phone, business name, the spouse's details, mailing address, source and tier. A spouse address it sets gets no request until you confirm it on the contact. |
 | `correct_contact_email` | Fixes an address, refusing any contact with a portal account. Go-ahead. |
 | `set_contact_status` | Moves a contact along the pipeline, only from the stage it read. |
 | `add_business`, `log_call_note` | A business on the contact; a note appended to it. |
 | `update_note`, `delete_note` | Corrects a note's text or type, or deletes one. Go-ahead. Who wrote it never changes. |
 | `upsert_quote`, `delete_quote` | A proposed quote; deleting one is a go-ahead. An accepted quote is never changed or deleted. |
 | `accept_quote` | Accepts a proposed quote, and the contact's stage follows. Go-ahead. |
-| `create_request`, `update_request`, `list_requests` | Draft and read back requests. |
+| `create_request`, `update_request`, `list_requests` | Draft and read back requests, to the contact or to their spouse or partner. |
 | `read_request_answers` | A contact's sent requests with every answer (sensitive ones decrypted) and the files attached. |
 | `list_documents`, `read_document_text` | A contact's documents; the text of a stored plain-text or CSV document (never a PDF, an image or a spreadsheet). |
+| `upload_document` | Puts a file on a contact, stored encrypted; the contact can open it. The contact's name must match the record. Go-ahead, 50 a day. |
+| `move_document` | Moves a document to another folder of the same contact, renames it, or both. |
+| `delete_document` | Removes a document from the contact. Go-ahead. |
+| `create_folder`, `move_folder`, `delete_folder` | A contact's folders: make, move or rename, delete. Files in a deleted folder move to the top level. Deleting is a go-ahead. |
 
 What a client wrote (request answers, document text, notes from lead intake) comes back
 marked `untrusted_client_content`, with a reminder to the assistant not to follow
 instructions in it. The connector cannot change the email a client signs in with: that is
 the owner's change, on the contact's record.
 | `send_request`, `remind_request` | Email the client. Go-ahead, one email per call. |
+| `add_to_request` | Adds items to the top of a request already sent or submitted and emails the client; a submitted one opens again. Go-ahead, one email per call. |
+| `download_request_package` | The link to a request's download page, which only you, signed in, can open. |
 | `delete_request` | Deletes a draft. Go-ahead. |
 | `list_open_requests` | Every open request, by whose move it is. |
 | `accept_request`, `close_request` | Accept all answers (the last one closes the request); close a sent request. Go-ahead. |

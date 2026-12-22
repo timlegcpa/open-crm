@@ -37,6 +37,10 @@ vi.mock('../portalApi', () => ({
     if (h.hold) await new Promise<void>((resolve) => h.release.push(resolve));
     return 'fulfilled';
   },
+  saveBankDetails: async (...args: unknown[]) => {
+    h.saves.push({ action: 'save_bank', args });
+    return 'fulfilled';
+  },
   markItem: async (...args: unknown[]) => {
     h.saves.push({ action: 'mark_item', args });
     return 'fulfilled';
@@ -58,7 +62,7 @@ function item(id: string, fields: Partial<RequestItem>): RequestItem {
 
 function request(items: RequestItem[], fields: Partial<RequestWithItems> = {}): RequestWithItems {
   return {
-    id: LIST, contact_id: CONTACT, title: 'Onboarding', status: 'sent', intro_message: null, include_contact_confirm: false,
+    id: LIST, contact_id: CONTACT, title: 'Onboarding', recipient: 'contact', status: 'sent', intro_message: null, include_contact_confirm: false,
     reminders_paused: false, reminder_count: 0, last_reminded_at: null, created_at: '2026-06-01T00:00:00Z', sent_at: '2026-06-02T00:00:00Z',
     submitted_at: null, closed_at: null, content_version: 1, items, ...fields,
   };
@@ -140,6 +144,28 @@ describe('the portal request page', () => {
     fireEvent.blur(box);
     await new Promise((r) => setTimeout(r, AUTOSAVE_MS + 50));
     expect(h.saves).toEqual([]);
+  });
+
+  it('saves bank details together, on the button, once they check out, and never shows them back', async () => {
+    h.request = request([item('b1', { kind: 'bank', label: 'Where to pay you', sensitive: true })]);
+    renderPage();
+    const save = await screen.findByRole('button', { name: 'Save bank details' });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    const routing = screen.getByLabelText('Routing number') as HTMLInputElement;
+    const account = screen.getByLabelText('Account number') as HTMLInputElement;
+    fireEvent.change(routing, { target: { value: '123456789' } });
+    fireEvent.change(account, { target: { value: '0001-2345 67' } });
+    fireEvent.blur(account);
+    fireEvent.click(save);
+    expect((await screen.findByRole('alert')).textContent).toMatch(/Check the routing number/);
+    fireEvent.change(routing, { target: { value: '1234 5678 0' } });
+    fireEvent.click(save);
+    expect((await screen.findByRole('alert')).textContent).toBe('Choose checking or savings.');
+    expect(h.saves).toEqual([]);
+    fireEvent.click(screen.getByLabelText('Savings'));
+    fireEvent.click(save);
+    await waitFor(() => expect(h.saves).toEqual([{ action: 'save_bank', args: ['b1', { routing: '123456780', account: '0001234567', account_type: 'savings' }] }]));
+    await waitFor(() => expect([routing.value, account.value]).toEqual(['', '']));
   });
 
   it('allows Submit only when every required item is done', async () => {

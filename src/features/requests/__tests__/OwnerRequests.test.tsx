@@ -14,6 +14,8 @@ const h = vi.hoisted(() => ({
   lists: [] as unknown[],
   listError: null as Error | null,
   reveal: 'First answer',
+  added: [] as unknown[][],
+  addError: null as Error | null,
 }));
 
 vi.mock('../api', () => ({
@@ -28,7 +30,15 @@ vi.mock('../api', () => ({
   deleteRequest: async () => ({ documentsDeleted: 0, cleanupOk: true }),
   remindRequest: async () => ({ status: 'reminded', email_sent: true, remaining: 0 }),
   setRemindersPaused: async () => {},
+  addItems: async (...args: unknown[]) => {
+    h.added.push(args);
+    if (h.addError) throw h.addError;
+    return { status: 'added', added: 1, reopened: true, email_sent: true };
+  },
+  REQUEST_CATEGORIES: { table: 'request_categories' },
+  REQUEST_TAGS: { table: 'request_tags' },
 }));
+vi.mock('@/hooks/usePickLists', () => ({ usePickList: () => ({ data: [{ key: 'general', label: 'General', is_active: true }] }) }));
 vi.mock('@/hooks/useContactCandidates', () => ({
   useContactCandidates: () => ({
     contacts: { isPending: false, isError: false },
@@ -53,7 +63,7 @@ function item(fields: Partial<RequestItem> = {}): RequestItem {
 
 function request(title: string, status: RequestWithItems['status'], items: RequestItem[] = [], contact = ADA): RequestWithItems {
   return {
-    id: crypto.randomUUID(), contact_id: contact, title, status, intro_message: null, include_contact_confirm: false,
+    id: crypto.randomUUID(), contact_id: contact, title, recipient: 'contact', status, intro_message: null, include_contact_confirm: false,
     reminders_paused: false, reminder_count: 0, last_reminded_at: null, created_at: '2026-01-01T00:00:00Z',
     sent_at: status === 'draft' ? null : '2026-01-02T00:00:00Z', submitted_at: null, closed_at: null, content_version: 1, items,
   };
@@ -81,6 +91,8 @@ beforeEach(() => {
   h.lists = [];
   h.listError = null;
   h.reveal = 'First answer';
+  h.added = [];
+  h.addError = null;
 });
 
 describe('the roster', () => {
@@ -159,7 +171,7 @@ describe('a revealed sensitive answer', () => {
 
   it('carries a tag that follows the stored ciphertext and holds none of it', () => {
     const raw = (cipher: string | null) => ({
-      id: 'l', contact_id: ADA, title: 'T', status: 'sent', intro_message: null, include_contact_confirm: false, reminders_paused: false,
+      id: 'l', contact_id: ADA, title: 'T', recipient: 'contact', status: 'sent', intro_message: null, include_contact_confirm: false, reminders_paused: false,
       reminder_count: 0, last_reminded_at: null, created_at: 'x', sent_at: null, submitted_at: null, closed_at: null, content_version: 1,
       needs_items: [{ id: 'i', list_id: 'l', kind: 'question', label: 'Q', description: null, sort_order: 0, required: true, status: 'fulfilled',
         answer_text: null, sensitive: true, answer_ciphertext: cipher, category: 'general', tag: 'general', needs_item_documents: [] }],
@@ -191,5 +203,59 @@ describe('the requests on Documents', () => {
     wrap(<ContactRequestsStrip contactId={ADA} contactName="Ada Lovelace" />);
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Could not load requests'));
     expect(screen.queryByText('Nothing open.')).toBeNull();
+  });
+});
+
+describe('adding items to a request that is out', () => {
+  it('sends the new items at the version on screen, keeps them when it fails, and is not offered once closed', async () => {
+    const out = request('Onboarding', 'submitted', [item({ status: 'fulfilled' })]);
+    function Shown() {
+      const [shown, setShown] = useState(out);
+      return (
+        <>
+          <RequestDetail request={shown} />
+          <button type="button" onClick={() => setShown({ ...out, content_version: 7 })}>Refetch</button>
+        </>
+      );
+    }
+    wrap(<Shown />);
+    fireEvent.click(screen.getByRole('button', { name: 'Add items' }));
+    expect(screen.getByText(/The request opens again; what was already answered stays/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Add and email' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Item 1 needs a label.');
+    expect(h.added).toEqual([]);
+
+    fireEvent.change(screen.getByLabelText('What you need'), { target: { value: 'One more page' } });
+    h.addError = new Error('Network down');
+    fireEvent.click(screen.getByRole('button', { name: 'Add and email' }));
+    await waitFor(() => expect(h.added).toHaveLength(1));
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
+    // The list was read again meanwhile. The same try goes at the version it was made for,
+    // so items whose answer was lost cannot be added twice.
+    fireEvent.click(screen.getByRole('button', { name: 'Refetch', hidden: true }));
+    h.addError = null;
+    fireEvent.click(screen.getByRole('button', { name: 'Add and email' }));
+    await waitFor(() => expect(h.added).toHaveLength(2));
+    for (const [id, version, items] of h.added) {
+      expect([id, version]).toEqual([out.id, 1]);
+      expect(items).toEqual([expect.objectContaining({ kind: 'document', label: 'One more page' })]);
+    }
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('is offered while the request is open only', () => {
+    wrap(<RequestDetail request={request('Finished', 'closed')} />);
+    expect(screen.queryByRole('button', { name: 'Add items' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'Download' }).getAttribute('href')).toMatch(/^\/requests\/.+\/download$/);
+  });
+});
+
+describe('bank details, for the owner', () => {
+  it('are hidden until revealed, with the lines kept', async () => {
+    h.reveal = 'Account type: Checking\nRouting number: 123456780\nAccount number: 0001234567';
+    wrap(<RequestDetail request={request('Pay', 'sent', [item({ kind: 'bank', label: 'Where to pay you', sensitive: true, has_secret_answer: true, status: 'fulfilled' })])} />);
+    expect(screen.queryByText(/123456780/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Reveal answer' }));
+    expect((await screen.findByText(/123456780/)).className).toContain('whitespace-pre-wrap');
   });
 });

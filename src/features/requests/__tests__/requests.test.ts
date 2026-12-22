@@ -34,6 +34,17 @@ function item(fields: Partial<RequestItem> = {}): RequestItem {
 }
 const doc = { id: 'l', document_id: 'd', uploaded_at: '2026-01-01T00:00:00Z', original_filename: 'a.pdf', mime_type: 'application/pdf' };
 
+describe('bank details', () => {
+  it('are always sensitive, whatever a draft or a template said, and answered only by a stored one', () => {
+    expect(newDraftItem('bank').sensitive).toBe(true);
+    expect(itemRow({ ...newDraftItem('bank'), label: 'Pay', sensitive: false }, 0).sensitive).toBe(true);
+    expect(toDraftItems([{ kind: 'bank', label: 'Pay', sensitive: false }], { categories: new Set(), tags: new Set() })[0].sensitive).toBe(true);
+    expect(itemRow({ ...newDraftItem('todo'), label: 'x', sensitive: true }, 0).sensitive).toBe(false);
+    expect(isItemFulfilled(item({ kind: 'bank', answer_text: 'x', status: 'fulfilled' }))).toBe(false);
+    expect(isItemFulfilled(item({ kind: 'bank', has_secret_answer: true }))).toBe(true);
+  });
+});
+
 describe('the fulfilment rule', () => {
   it('reads each kind by its own evidence', () => {
     expect(isItemFulfilled(item({ kind: 'document', status: 'fulfilled' }))).toBe(false);

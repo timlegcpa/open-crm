@@ -9,7 +9,7 @@ import type { RequestItem, RequestWithItems } from './lib/requests';
  * client changes it); the bytes are dropped here and never reach a screen.
  */
 export const LIST_COLUMNS =
-  'id, contact_id, title, status, intro_message, include_contact_confirm, reminders_paused, reminder_count, ' +
+  'id, contact_id, title, recipient, status, intro_message, include_contact_confirm, reminders_paused, reminder_count, ' +
   'last_reminded_at, created_at, sent_at, submitted_at, closed_at, content_version';
 
 const documentSchema = z.object({
@@ -22,7 +22,7 @@ const documentSchema = z.object({
 const itemSchema = z.object({
   id: z.string(),
   list_id: z.string(),
-  kind: z.enum(['document', 'question', 'todo', 'info']),
+  kind: z.enum(['document', 'question', 'todo', 'info', 'bank']),
   label: z.string(),
   description: z.string().nullable(),
   sort_order: z.number(),
@@ -40,6 +40,7 @@ const listSchema = z.object({
   id: z.string(),
   contact_id: z.string(),
   title: z.string(),
+  recipient: z.enum(['contact', 'spouse']),
   status: z.enum(['draft', 'sent', 'submitted', 'closed']),
   intro_message: z.string().nullable(),
   include_contact_confirm: z.boolean(),

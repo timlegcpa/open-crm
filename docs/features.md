@@ -97,13 +97,23 @@ encryption password and recovery key on the first visit (Settings, Secure messag
 browser to the owner's key; the owner's replies are stored as plain text. Messages are deleted
 7 days after they are read.
 
-## Requests (`requests`, `0005_requests`, `0014_requests`)
+## Requests (`requests`, `0005_requests`, `0014_requests`, `0019_requests`)
 
 **Owner.** Build a request for a client: documents to upload, questions to answer (optionally
-sensitive, stored encrypted and revealed on purpose), tasks to tick off and notes to read, each
+sensitive, stored encrypted and revealed on purpose), bank details (routing number, account number,
+checking or savings; always stored encrypted), tasks to tick off and notes to read, each
 with a category and tag. Save reusable templates, send, remind by hand or on a schedule
 (Settings, Requests), and accept answers. A client with no portal account gets an emailed start
 link that creates their sign-in.
+
+A request goes to the contact, or to their spouse or partner when the contact has a spouse address:
+one or the other, never both. Whoever it goes to can set up a sign-in from the email, and a sign-in
+shows everything in that contact's portal. A spouse address that an AI assistant set gets nothing
+until you press Confirm address on the contact, or change it.
+
+Add items to a request that is already out: they go on top, nothing there changes, the client is
+emailed, and a submitted request opens again. Download saves one request as a zip: every uploaded
+file, and README.md with the answers. Sensitive answers and bank details are left out of it.
 
 Every request sits in one list grouped by whose move it is: Waiting on you (handed back, or an
 answer to accept), Waiting on client, Drafts, and Archived, which stays folded until asked. New
@@ -114,7 +124,7 @@ every 30 seconds while in view and as soon as you come back to the tab. On Docum
 contact's requests sit above their folders, with New request for that contact. You hear about
 uploads to a request at most once a day per request, plus once when the client submits.
 
-**Client.** Answer in the portal: upload, type answers, tick tasks, then submit.
+**Client.** Answer in the portal: upload, type answers, give bank details, tick tasks, then submit.
 
 ## E-signature (`esign`, `0006_esign`)
 
@@ -150,7 +160,7 @@ the address is then never sent group email again.
 **Owner.** Leads and won clients by month and by source, monthly targets, ad spend with cost
 per lead and cost per acquisition, and recurring revenue from accepted quotes.
 
-## AI connector (`mcp`, `0007_mcp`, `0015_mcp`, `0017_crm_full_access`)
+## AI connector (`mcp`, `0007_mcp`, `0015_mcp`, `0017_crm_full_access`, `0018_mcp_documents`)
 
 **Owner.** Connect an AI assistant (any MCP client) through OAuth: the assistant asks, and the
 owner approves on a consent screen with a second-factor session. The assistant can then search
@@ -162,12 +172,13 @@ pipeline, add businesses, log, correct and delete notes, manage quotes, and acce
 quote (the contact's stage follows, as in the CRM; a lost, cold or former client stays where
 they are). It reads a contact's request answers (sensitive answers decrypted on the server),
 lists a contact's documents and reads a stored plain-text or CSV document; it cannot open a
-PDF, an image or a spreadsheet. What a client wrote (answers, document text, lead-intake
+PDF, an image or a spreadsheet. It uploads files to a contact (the contact can open them), moves,
+renames and deletes documents, and makes, moves and deletes folders. What a client wrote (answers, document text, lead-intake
 notes) comes back marked as untrusted client content, so the assistant treats it as data and
 never as instructions. It cannot change the email a client signs in with: only the owner
 does that, from the record. It works the board (list,
 create, edit, move with a reason, and note cards), and handles requests end to end: create,
-send and remind them, see every open request by whose move it is (the same sections as the
+send and remind them, add items to one that is out, get the link to its download page, see every open request by whose move it is (the same sections as the
 requests screen), accept answers (accepting the last one closes the request, as in the CRM),
 close a request, and pause its reminders. Every call is audited. When the consent screen gains a
 power, connections approved on the older screen stop working until the owner approves again, and

@@ -39,6 +39,13 @@ const statusAnswer = z.object({ status: z.string() });
 const save = (body: Record<string, unknown>) => invokeEdge('needs-save', body, { parse: (d) => statusAnswer.parse(d).status });
 
 export const saveAnswer = (itemId: string, answer: string) => save({ action: 'save_answer', item_id: itemId, answer });
+/** Bank details as typed; needs-save checks them and stores them encrypted. */
+export interface BankAnswer {
+  routing: string;
+  account: string;
+  account_type: string;
+}
+export const saveBankDetails = (itemId: string, answer: BankAnswer) => save({ action: 'save_answer', item_id: itemId, answer });
 export const markItem = (itemId: string, done: boolean) => save({ action: 'mark_item', item_id: itemId, done });
 export const linkDocument = (itemId: string, documentId: string) => save({ action: 'link_document', item_id: itemId, document_id: documentId });
 export const submitRequest = (listId: string) => save({ action: 'submit', list_id: listId });
