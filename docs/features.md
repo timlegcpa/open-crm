@@ -129,6 +129,13 @@ to every party.
 typed or drawn signature, or decline. **Anyone** holding an executed copy can check it at
 `/esign/verify`.
 
+## Fax (`fax`, `0021_faxes`)
+
+**Owner.** Fax a contact's PDF from Documents, after a last look at the file, the contact and the
+number. The Faxes page lists what was sent, with its state and a confirmation page to download,
+and the received faxes waiting to be filed to a contact or dismissed; their count shows in the
+nav. Optional: it needs a Sinch account.
+
 ## Work board (`board`, `0008_board`)
 
 **Owner.** A Kanban board of work items (to do, waiting, in progress, done; lanes and types are
@@ -140,7 +147,7 @@ archive after 14 days and can be restored.
 
 **Owner.** Write an email, choose the contacts to send it to, review who will be skipped and why (a stage that is never emailed, an unsubscribed address), and send.
 See each campaign's recipients and delivery state, and on each contact the group emails it was
-sent.
+sent and the emails an AI assistant sent it.
 
 **Recipient.** Every message carries an unsubscribe link (and one-click unsubscribe headers);
 the address is then never sent group email again.
@@ -169,7 +176,10 @@ does that, from the record. It works the board (list,
 create, edit, move with a reason, and note cards), and handles requests end to end: create,
 send and remind them, see every open request by whose move it is (the same sections as the
 requests screen), accept answers (accepting the last one closes the request, as in the CRM),
-close a request, and pause its reminders. Every call is audited. When the consent screen gains a
+close a request, and pause its reminders. It can fax a contact's PDF and email one contact, each
+prepared first and sent once after a go-ahead; the email may carry a link to one document, which
+opens a page where the client downloads it once, within 7 days. An address the assistant put on a
+contact gets nothing until the owner confirms it on the record. Every call is audited. When the consent screen gains a
 power, connections approved on the older screen stop working until the owner approves again, and
 an approval given on the older screen can never become a connection. Settings, AI connector lists the
 connections and revokes them. The full tool list is in the README.

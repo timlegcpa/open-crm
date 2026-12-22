@@ -195,7 +195,8 @@ portal account yet.
   schedule queues a `needs:reminder_dispatch` job once a day at 14:00 UTC, which the job
   runner hands to `needs-reminder-dispatcher`. Only clients with a portal account are
   reminded this way; Remind now on a request works for anyone. A request's reminders can be
-  paused on the request itself.
+  paused on the request itself. A contact whose address an AI assistant set, and you have not
+  confirmed, is skipped (`skipped_unconfirmed` in the job's result).
 - A scheduled reminder that runs while someone is sending a Remind for the same request is
   skipped (counted as `skipped_in_progress` in the job's result), not sent twice: the manual
   reminder counts as that reminder, and the next scheduled one waits a full interval from it.
@@ -286,6 +287,30 @@ the owner's change, on the contact's record.
 | `set_request_reminders` | Pauses or resumes one request's reminders. |
 | `list_board` | The board's cards, with each lane's name. |
 | `create_work_item`, `update_work_item`, `move_work_item`, `add_work_item_note` | Board cards: add, edit, move with a reason, note. |
+| `list_faxes`, `preview_fax`, `send_fax` | What was faxed and what waits to be filed; prepare a fax of a contact's PDF to a number; send that one. Go-ahead, one send per call. Needs Fax set up. |
+| `preview_client_email`, `send_client_email` | Prepare an email to one contact, optionally with a one-time download link to one of their documents; send exactly that email, once. Go-ahead, at most 3 per contact in 24 hours. |
+
+You get an emailed copy of everything the assistant sends a client. An address the assistant
+set on a contact (`create_contact`, `correct_contact_email`) is marked until you press **Confirm
+address** on the contact, or change it there. Until then no email, request or scheduled reminder
+goes to it, and a start link to it does not work. A send whose answer was lost is reported as unknown
+and is never repeated.
+
+### Fax
+
+Faxing is optional and uses [Sinch](https://sinch.com). Set `SINCH_PROJECT_ID`, `SINCH_KEY_ID`,
+`SINCH_KEY_SECRET` and `SINCH_FAX_NUMBER` (with `npx supabase secrets set`), deploy `crm-fax`,
+`fax-sync` and `job-runner`, and run `npm run schedules:install` again. Without them the Faxes
+page says faxing is not set up and nothing else changes.
+
+- **Sending**: open a contact's PDF in Documents and choose Send as fax. US and Canadian
+  numbers only, 20 MB at most. Sinch is asked once: when it does not answer, the fax reads
+  Unconfirmed and is never sent again by itself.
+- **Receiving**: there is no webhook to set up (Sinch does not sign its callbacks). The
+  `open-crm-fax-sync` schedule asks Sinch every five minutes. Received faxes are stored
+  encrypted and wait on the Faxes page until you file them to a contact or dismiss them. A
+  filed fax is visible to that contact in their portal.
+- Sinch's own copy is deleted once a fax is settled here.
 
 ### Content-Security-Policy reports
 

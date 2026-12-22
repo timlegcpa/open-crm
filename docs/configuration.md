@@ -62,6 +62,10 @@ never changes an existing value. Do not edit them, and do not copy them between 
 | `TWILIO_AUTH_TOKEN` | With the SID | Twilio auth token. | As above. |
 | `TWILIO_FROM` | With the SID | The sending number in E.164 (`+1...`) or a Messaging Service SID. In the United States a long-code number needs a registered A2P 10DLC campaign. | As above. |
 | `MCP_EXTRA_REDIRECT_URIS` | No | Exact OAuth callback addresses of AI assistants beyond Claude and ChatGPT, comma-separated, each `https` with no query or fragment (e.g. `https://assistant.example.com/oauth/callback`). Read by `mcp-oauth`; an entry that is not a plain `https` address is ignored and logged. | Only Claude, ChatGPT and local (loopback) assistants can connect. |
+| `SINCH_PROJECT_ID` | For faxing | The Sinch project that holds the fax service. All four Sinch values turn on faxing. | The Faxes page says faxing is not set up, Send as fax is not shown, and the AI connector's fax tools say so. |
+| `SINCH_KEY_ID` | With the project | A Sinch access key's id. | As above. |
+| `SINCH_KEY_SECRET` | With the project | That key's secret. | As above. |
+| `SINCH_FAX_NUMBER` | With the project | Your fax number in Sinch, in E.164 (`+1...`). Faxes go out from it and arrive at it. | As above. |
 | `RESEND_WEBHOOK_SECRET` | No | The signing secret of a Resend webhook pointed at `https://<ref>.supabase.co/functions/v1/esign-resend-webhook`. | The webhook answers 503 and e-sign emails show no delivered or opened time. |
 
 ## Script inputs
