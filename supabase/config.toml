@@ -515,6 +515,10 @@ verify_jwt = false
 [functions.fax-sync]
 verify_jwt = false
 
+# document-scan takes only the virus scanner's own secret (DOCUMENT_SCAN_SECRET).
+[functions.document-scan]
+verify_jwt = false
+
 # The six signature fonts finalize stamps typed signatures with. They deploy with the
 # function only because they are listed here (the bundler cannot see a file read at run
 # time), so test one typed-signature envelope after the first deploy.

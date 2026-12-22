@@ -18,7 +18,7 @@ import { OutboundConfigError, type EmailMessage } from '../../../supabase/functi
 import type { FaxSendOutcome, SinchSession } from '../../../supabase/functions/_shared/sinch-fax';
 import { createDb, OWNER_ID, seedContact, seedCore } from '../db/harness';
 import { ALLOWED_ORIGIN, edgeRequest } from './contract';
-import { serviceClient } from './pgliteClient';
+import { doorOver, serviceClient } from './pgliteClient';
 
 const SUPABASE_URL = 'https://abcdefghijklmnopqrst.supabase.co';
 const SITE = 'https://crm.example.com';
@@ -44,11 +44,7 @@ function deps(over: Partial<McpCrmDeps> = {}, faxOn = true): McpCrmDeps {
   const privileged = createPrivilegedOps({
     piiKey: KEY, documentKey: KEY,
     upload: async () => { throw new Error('not in this test'); },
-    download: async (path) => {
-      const object = objects.get(path);
-      if (!object) throw new Error('no such object');
-      return object;
-    },
+    download: (path) => doorOver(client, objects).read(path),
   });
   const session = {
     async send(input: { to: string; header: string }) {
@@ -138,6 +134,35 @@ beforeEach(async () => {
   logs = [];
   faxAnswer = { status: 'accepted', providerId: randomUUID() };
   mailAnswer = () => 'sent';
+});
+
+describe('a document a virus was found in', () => {
+  const lock = (id: string) => db.query(`INSERT INTO public.document_locks (storage_path, virus_name) SELECT storage_path, 'Test.Virus-1' FROM public.client_documents WHERE id = $1`, [id]);
+  const fax = { fax_number: '555-555-0142' };
+  const email = { subject: 'Your file', body: 'Here it is.' };
+
+  it('cannot be previewed for a fax or an email', async () => {
+    await lock(pdf);
+    for (const r of [
+      await call('preview_fax', { contact_id: contact, document_id: pdf, ...fax }),
+      await call('preview_client_email', { contact_id: contact, document_id: pdf, ...email }),
+    ]) expect([r.isError, r.text]).toEqual([true, expect.stringMatching(/^Locked: .*Nothing was sent\.$/)]);
+    // The same email without it goes ahead.
+    expect((await call('preview_client_email', { contact_id: contact, ...email })).isError).toBe(false);
+  });
+
+  it('is not sent when it was found between the preview and the send', async () => {
+    const f = (await call('preview_fax', { contact_id: contact, document_id: pdf, ...fax })).json;
+    const e = (await call('preview_client_email', { contact_id: contact, document_id: pdf, ...email })).json;
+    await lock(pdf);
+    const confirmed = { contact_id: contact, confirmed_with_user: true };
+    for (const r of [
+      await call('send_fax', { ...confirmed, fax_id: f.fax_id, document_id: pdf, fax_number: f.fax_number, review_token: f.review_token }),
+      await call('send_client_email', { ...confirmed, email_id: e.email_id, review_token: e.review_token }),
+    ]) expect([r.isError, r.text]).toEqual([true, expect.stringContaining('Locked')]);
+    expect([faxed, mails]).toEqual([[], []]);
+    expect((await db.query(`SELECT 1 FROM public.document_download_links WHERE document_id = $1`, [pdf])).rows).toEqual([]);
+  });
 });
 
 describe('fax tools', () => {

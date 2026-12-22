@@ -5,6 +5,7 @@
 import * as pdfLib from 'pdf-lib';
 import { PDFiumLibrary } from '@hyzyla/pdfium/inline';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { doorOver } from './pgliteClient';
 import type { SendResult } from '../../../supabase/functions/_shared/outbound';
 import { decryptPiiSplit, encryptDocument, sha256Hex } from '../../../supabase/functions/_shared/crypto';
 import type { EsignDb } from '../../../supabase/functions/esign-finalize-envelope/lib/db';
@@ -77,11 +78,7 @@ function deps(over: { db?: EsignDb; arm?: Partial<EsignArmDeps>; toolDb?: McpCrm
     privileged: createPrivilegedOps({
       piiKey: PII_KEY, documentKey: DOCUMENT_KEY,
       upload: async () => { throw new Error('unexpected upload'); },
-      download: async (path) => {
-        const b = files.get(path);
-        if (!b) throw new Error('no such object');
-        return b;
-      },
+      download: (path) => doorOver(w.db, files).read(path),
     }),
     orgName: async () => 'Acme',
     contactDelete: { begin: noDelete, deleteAuthUser: noDelete, finish: noDelete, expireStartLinks: noDelete, release: noDelete },
@@ -184,6 +181,34 @@ beforeEach(() => {
   w.emails.length = 0;
   w.storage.fail.clear();
   auditDown.clear();
+});
+
+describe('a document a virus was found in', () => {
+  const lock = (document: string) => w.q(`INSERT INTO public.document_locks (storage_path, virus_name) SELECT storage_path, 'Test.Virus-1' FROM public.client_documents WHERE id = $1`, [document]);
+
+  it('makes no draft', async () => {
+    const c = await couple();
+    const document = await fileDocument(c.contact, await form());
+    await lock(document);
+    const made = await call('create_esign_draft', { contact_id: c.contact, document_id: document, title: 'Service agreement' });
+    expect([made.isError, made.text]).toEqual([true, expect.stringMatching(/^Locked: .*Nothing was made\.$/)]);
+    expect(await envelopes(c.contact)).toEqual([]);
+  });
+
+  it('found after the draft was made, stops its pages, its boxes and its send', async () => {
+    const r = await ready();
+    const send = await go(r);
+    await lock(r.document);
+    // The working copies, read as esign-finalize-envelope/lib/storage.ts reads them.
+    const door = doorOver(w.db, w.storage.working);
+    const d = deps({ arm: { storage: Object.assign(Object.create(w.storage) as typeof w.storage, { getWorking: (path: string) => door.read(path, 'esign-working') }) } });
+    const ids = { envelope_id: r.envelope, contact_id: r.contact };
+    for (const [tool, args] of [['view_esign_page', { ...ids, page: 1 }], ['place_esign_boxes', { ...ids, boxes: BOXES }], ['send_esign_envelope', send]] as const) {
+      const [out] = await batch([[tool, args]], d);
+      expect([tool, out.isError, out.text]).toEqual([tool, true, expect.stringMatching(/^Locked: |This file can't be opened/)]);
+    }
+    expect(w.emails).toEqual([]);
+  });
 });
 
 describe('a document from the file to a signature, with no browser', () => {

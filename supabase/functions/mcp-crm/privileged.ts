@@ -11,7 +11,7 @@ export interface PrivilegedDeps {
   piiKey: string | null;
   /** DOCUMENT_ENCRYPTION_KEY; null when unset (an encrypted document then cannot be read). */
   documentKey: string | null;
-  /** The bytes of an object in the client-documents bucket. Throws on any failure. */
+  /** The bytes of an object in the client-documents bucket, through the document door. Throws on any failure. */
   download(path: string): Promise<Uint8Array>;
   /** Store an object in the client-documents bucket, never overwriting one. Throws on any failure. */
   upload(path: string, bytes: Uint8Array): Promise<void>;
