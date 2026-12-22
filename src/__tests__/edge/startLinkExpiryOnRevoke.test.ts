@@ -9,8 +9,9 @@
  *
  * revoke-portal-access expires them inside deactivate_portal_account (0016), in the revoke's
  * own transaction; revoke-portal-access.test.ts pins that against PGlite. delete-contact
- * expires them from the handler before the release; deleteContact.test.ts pins the order,
- * the await and when it runs. What that cannot reach is the Deno wiring in index.ts, so
+ * expires them in the shared delete (_shared/contact-delete.ts) before the release;
+ * deleteContact.test.ts pins the order, the await and when it runs. What that cannot reach
+ * is the wiring over supabase-js, which the owner's function and the connector share, so
  * this pins it at the text level: the query is awaited (a supabase-js builder is a lazy
  * thenable, so the same chain without `await` never sends a request) and its error is
  * thrown, not dropped.
@@ -27,10 +28,15 @@ const WIRING =
 
 describe('delete-contact expires the pending start links', () => {
   it('wires the expiry to the database', () => {
-    expect(read('delete-contact', 'index.ts')).toMatch(WIRING);
+    expect(read('_shared', 'contact-delete.ts')).toMatch(WIRING);
   });
 
-  it('awaits the expiry in the handler', () => {
-    expect(read('delete-contact', 'handler.ts')).toMatch(/await deps\.expireStartLinks\(/);
+  it('awaits the expiry in the shared delete', () => {
+    expect(read('_shared', 'contact-delete.ts')).toMatch(/await ops\.expireStartLinks\(/);
+  });
+
+  it.each([['delete-contact', 'server'], ['mcp-crm', 'service']])('%s uses that wiring and no other', (fn, client) => {
+    expect(read(fn, 'index.ts')).toContain(`createContactDeleteOps(${client})`);
+    expect(read(fn, 'index.ts')).not.toMatch(/expireStartLinks|admin_contact_delete|admin_delete_contact/);
   });
 });

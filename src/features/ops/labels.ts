@@ -90,6 +90,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   mcp_create_card_issue: 'Agent added an issue to a card',
   mcp_update_card_issue: 'Agent changed an issue on a card',
   mcp_delete_card_issue: 'Agent deleted an issue from a card',
+  mcp_delete_contact: 'Agent deleted a contact, or was refused',
+  mcp_delete_contact_claim: 'Agent started deleting a contact',
   mcp_set_work_item_archived: 'Agent archived or restored a card',
   mcp_close_request: 'Agent closed a request',
   mcp_accept_request: "Agent accepted a request's answers",

@@ -230,6 +230,8 @@ const SERVER_FUNCTIONS = [
   'mcp_update_card_issue(uuid,jsonb,uuid,text,text)',
   'mcp_delete_card_issue(uuid,uuid,uuid,text,text)',
   'mcp_set_work_item_archived(uuid,boolean,uuid,text,text)',
+  // 0024_mcp_delete_contact.
+  'mcp_delete_contact_check(uuid,text,uuid,uuid,text,text)',
 ];
 const OWNER_FUNCTIONS = ['mcp_list_grants()', 'mcp_revoke_grant(uuid)'];
 

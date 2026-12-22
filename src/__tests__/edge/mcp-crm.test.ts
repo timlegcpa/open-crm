@@ -40,8 +40,12 @@ const noOutward: RequestOutward = {
   send: async () => { throw new Error('unexpected send'); },
   remind: async () => { throw new Error('unexpected remind'); },
   receipt: async () => 'failed',
+  contactDeleted: async () => { throw new Error('unexpected contactDeleted'); },
   alert: async () => false,
 };
+/** delete_contact runs in mcpDeleteContact.test.ts; no tool here reaches the delete's steps. */
+const noDelete = async () => { throw new Error('unexpected contact delete'); };
+const noContactDelete: McpCrmDeps['contactDelete'] = { begin: noDelete, deleteAuthUser: noDelete, finish: noDelete, expireStartLinks: noDelete, release: noDelete };
 const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
 /** For the contract runs: no tool there reaches the answer key or Storage. */
 const noPrivileged: PrivilegedOps = {
@@ -80,6 +84,7 @@ function contractDeps(over: Partial<McpCrmDeps> = {}): McpCrmDeps {
     siteUrl: SITE,
     db: fakeDb(),
     privileged: noPrivileged,
+    contactDelete: noContactDelete,
     orgName: async () => 'Example Co',
     limit: async () => 'allowed',
     review: REVIEW,
@@ -226,6 +231,7 @@ function liveDeps(over: Partial<McpCrmDeps> = {}, store: NeedsSendStore = pglite
     supabaseUrl: SUPABASE_URL,
     siteUrl: SITE,
     db: serviceClient(db),
+    contactDelete: noContactDelete,
     privileged: createPrivilegedOps({
       piiKey: ANSWER_KEY,
       documentKey: DOCUMENT_KEY,
@@ -464,9 +470,9 @@ describe('the tools', () => {
       log_call_note: ['log_call_note', 'update_note', 'delete_note'],
       delete_quote: ['delete_quote', 'accept_quote'],
       list_requests: ['list_requests', 'read_request_answers'],
-      // 0023 adds the card's issues and its archive after the note.
+      // 0023 adds the card's issues and its archive after the note; 0024 the contact delete.
       add_work_item_note: [
-        'add_work_item_note', 'list_card_issues', 'create_card_issue', 'update_card_issue', 'delete_card_issue', 'archive_board_card',
+        'add_work_item_note', 'list_card_issues', 'create_card_issue', 'update_card_issue', 'delete_card_issue', 'archive_board_card', 'delete_contact',
         'list_documents', 'read_document_text',
       ],
     } as Record<string, string[]>)[n] ?? [n]));

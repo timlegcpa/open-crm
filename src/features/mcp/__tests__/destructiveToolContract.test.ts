@@ -112,7 +112,7 @@ const required = requiredByTool(SOURCE);
 const bodies = handlerBodies(SOURCE);
 /** The tools that act only on the user's explicit go-ahead. Every delete_* tool must be one. */
 const CONFIRMED = [
-  'accept_quote', 'accept_request', 'close_request', 'correct_contact_email', 'delete_card_issue', 'delete_note', 'delete_quote',
+  'accept_quote', 'accept_request', 'close_request', 'correct_contact_email', 'delete_card_issue', 'delete_contact', 'delete_note', 'delete_quote',
   'delete_request', 'remind_request', 'send_request', 'update_contact', 'update_note',
 ];
 /** The tools that email a client. Each spends the per-request send budget. */
@@ -128,9 +128,9 @@ const confirming = Object.keys(required).filter((n) => required[n].includes('con
 
 describe('the destructive tool contract', () => {
   it('finds every tool and the guarded ones (the parser still works)', () => {
-    expect(Object.keys(required)).toHaveLength(36);
+    expect(Object.keys(required)).toHaveLength(37);
     expect(Object.keys(bodies).sort()).toEqual(Object.keys(required).sort());
-    expect(destructive.sort()).toEqual(['delete_card_issue', 'delete_note', 'delete_quote', 'delete_request']);
+    expect(destructive.sort()).toEqual(['delete_card_issue', 'delete_contact', 'delete_note', 'delete_quote', 'delete_request']);
     for (const tool of destructive) expect(CONFIRMED).toContain(tool);
   });
 
@@ -156,6 +156,20 @@ describe('the destructive tool contract', () => {
     expect(body).toContain("sentinel(error, 'mcp_delete_quote: accepted_quote')");
     expect(body).toContain("sentinel(error, 'mcp_delete_quote: not_found')");
     expect(body).toContain('in the CRM');
+    expect(body).not.toMatch(/error\.message|\$\{error/);
+  });
+
+  it('delete_contact asks for the name and the go-ahead, checks before the claim and under it, and runs the one shared delete', () => {
+    expect(required.delete_contact).toEqual(['contact_id', 'full_name', 'confirmed_with_user']);
+    const body = bodies.delete_contact;
+    const at = (needle: string) => {
+      const i = body.indexOf(needle);
+      expect(i, needle).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    expect(at('args.confirmed_with_user !== true')).toBeLessThan(at('await check(null)'));
+    expect(at("first.outcome !== 'may_start'")).toBeLessThan(at('await deleteContact(ctx.contactDelete, contactId, ctx.log'));
+    expect(at("return held.outcome === 'approved'")).toBeLessThan(at('ctx.outward.contactDeleted('));
     expect(body).not.toMatch(/error\.message|\$\{error/);
   });
 
