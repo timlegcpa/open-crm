@@ -305,6 +305,9 @@ The `csp-report` function drops every report until `SITE_URL` names the site. It
 most 500 reports an hour across everyone and keeps them 30 days, in the
 `csp_violation_reports` table.
 
+A policy that limits scripts, connections or frames needs a few more sources if you offer
+[files from Dropbox and Google Drive](docs/configuration.md#files-from-dropbox-and-google-drive).
+
 ## Schedules
 
 Background work (reminders, digests, expiring signature requests, clean-up of old records)
