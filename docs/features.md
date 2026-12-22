@@ -112,8 +112,8 @@ link that creates their sign-in.
 
 A request goes to the contact, or to their spouse or partner when the contact has a spouse address:
 one or the other, never both. Whoever it goes to can set up a sign-in from the email, and a sign-in
-shows everything in that contact's portal. A spouse address that an AI assistant set gets nothing
-until you press Confirm address on the contact, or change it.
+shows everything in that contact's portal. An address that an AI assistant or a lead
+form set gets no request until you press Confirm address on the contact, or change it.
 
 Add items to a request that is already out: they go on top, nothing there changes, the client is
 emailed, and a submitted request opens again. Download saves one request as a zip: every uploaded

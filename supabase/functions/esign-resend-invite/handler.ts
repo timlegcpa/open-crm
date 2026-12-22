@@ -17,6 +17,7 @@ import { badRequest, envelopeNotFound, objectBody, signerNotFound } from '../esi
 import { recordEvent } from '../esign-finalize-envelope/lib/events.ts';
 import { createMailer, type MailDeps } from '../esign-finalize-envelope/lib/mail.ts';
 import { LIVE_ENVELOPE } from '../esign-finalize-envelope/lib/signer-access.ts';
+import { addressUnconfirmed, addressUnconfirmedText } from '../esign-finalize-envelope/lib/signer-address.ts';
 import { resolveSignerName, SIGNER_CONTACT_COLUMNS, type SignerContact } from '../esign-finalize-envelope/lib/signer-name.ts';
 import { DAY_MS, newToken, SIGNING_LINK_DAYS, signingUrl } from '../esign-finalize-envelope/lib/text.ts';
 
@@ -84,6 +85,9 @@ export async function resendInvite(
 
   const mailer = await createMailer(deps, log);
   await input.recheck?.();
+  if (signer.contact_id && (await addressUnconfirmed(db, signer.contact_id, signer.email))) {
+    throw new HttpError(409, addressUnconfirmedText(signer.email), 'address_unconfirmed');
+  }
   const { token, hash } = await newToken();
   const at = now();
   const expiresMs = Math.max(signer.token_expires_at ? Date.parse(signer.token_expires_at) : 0, at.getTime() + SIGNING_LINK_DAYS * DAY_MS);

@@ -1,0 +1,277 @@
+-- An address nobody has vouched for, wherever it is used.
+--
+-- 0019 and 0022 mark a contact's address, or the spouse's, when the AI connector set it.
+-- This closes three ways around that mark:
+--
+--   * A lead form's address was not marked. A stranger could post their own address with a
+--     note, and an assistant that read the note could be led to email them another client's
+--     details. lead_intake_record now marks it.
+--   * The mark lived on the contact, so an address the connector had set lost it when the
+--     owner made another the default, and stayed on the contact's list. The mark is now on
+--     the list's row too, and stays there.
+--   * A portal invitation, which opens everything the contact has, did not ask.
+--
+-- The owner's e-sign send and resend ask contact_address_unconfirmed too (their handlers).
+-- A group email does not: it is the owner's own text and opens nothing.
+
+ALTER TABLE public.contact_emails ADD COLUMN unconfirmed_since timestamptz;
+
+COMMENT ON COLUMN public.contact_emails.unconfirmed_since IS
+  'When an AI assistant or a lead form put this address here; null once the owner confirmed it, edited it or made it the default. While set, no portal invitation or envelope goes there.';
+
+-- The owner editing a row, or choosing it as the default, vouches for it. No one else can
+-- clear a mark.
+CREATE FUNCTION public.contact_emails_keep_mark()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF public.is_owner() THEN
+    IF lower(NEW.email) IS DISTINCT FROM lower(OLD.email) OR (NEW.is_default AND NOT OLD.is_default) THEN
+      NEW.unconfirmed_since := NULL;
+    END IF;
+  ELSIF NEW.unconfirmed_since IS NULL THEN
+    NEW.unconfirmed_since := OLD.unconfirmed_since;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_contact_emails_keep_mark
+  BEFORE UPDATE ON public.contact_emails
+  FOR EACH ROW EXECUTE FUNCTION public.contact_emails_keep_mark();
+
+-- The contact's mark, carried to the row of that address: set with it, and cleared when the
+-- owner confirms that same address. Named to fire after trg_contacts_sync_to_emails, which
+-- writes the row.
+CREATE FUNCTION public.sync_contact_marks_to_emails()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF NEW.email_unconfirmed_since IS NOT NULL
+     OR (TG_OP = 'UPDATE' AND OLD.email_unconfirmed_since IS NOT NULL AND lower(btrim(NEW.email)) = lower(btrim(OLD.email))) THEN
+    UPDATE public.contact_emails SET unconfirmed_since = NEW.email_unconfirmed_since
+     WHERE contact_id = NEW.id AND kind = 'primary' AND lower(email) = lower(btrim(NEW.email));
+  END IF;
+  IF NEW.spouse_email_unconfirmed_since IS NOT NULL
+     OR (TG_OP = 'UPDATE' AND OLD.spouse_email_unconfirmed_since IS NOT NULL AND lower(btrim(NEW.spouse_email)) = lower(btrim(OLD.spouse_email))) THEN
+    UPDATE public.contact_emails SET unconfirmed_since = NEW.spouse_email_unconfirmed_since
+     WHERE contact_id = NEW.id AND kind = 'spouse' AND lower(email) = lower(btrim(NEW.spouse_email));
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trg_contacts_sync_to_marks
+  AFTER INSERT OR UPDATE OF email, spouse_email, email_unconfirmed_since, spouse_email_unconfirmed_since ON public.contacts
+  FOR EACH ROW EXECUTE FUNCTION public.sync_contact_marks_to_emails();
+
+-- Whether an address on a contact's list, the contact's own or the spouse's, is one the
+-- owner has not vouched for.
+CREATE FUNCTION public.contact_address_unconfirmed(p_contact_id uuid, p_email text)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.contact_emails e
+     WHERE e.contact_id = p_contact_id AND lower(e.email) = lower(btrim(p_email)) AND e.unconfirmed_since IS NOT NULL);
+$$;
+
+REVOKE ALL ON FUNCTION
+  public.contact_emails_keep_mark(),
+  public.sync_contact_marks_to_emails(),
+  public.contact_address_unconfirmed(uuid, text)
+FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.contact_address_unconfirmed(uuid, text) TO service_role;
+
+-- As in 0011; the address a form sent is marked.
+CREATE OR REPLACE FUNCTION public.lead_intake_record(
+  p_external_id text,
+  p_first_name text,
+  p_last_name text,
+  p_email text,
+  p_phone text,
+  p_business_name text,
+  p_note text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_delivery uuid;
+  v_contact uuid;
+  v_status text := 'matched';
+BEGIN
+  IF p_email IS NULL OR btrim(p_email) = '' OR p_first_name IS NULL OR btrim(p_first_name) = '' THEN
+    RAISE EXCEPTION 'lead_intake_record: first name and email are required' USING ERRCODE = '22023';
+  END IF;
+
+  INSERT INTO public.lead_intake_deliveries (external_id)
+  VALUES (p_external_id)
+  ON CONFLICT (external_id) DO NOTHING
+  RETURNING id INTO v_delivery;
+  IF v_delivery IS NULL THEN
+    RETURN jsonb_build_object('status', 'replayed');
+  END IF;
+
+  SELECT c.id INTO v_contact
+    FROM public.contacts c
+   WHERE lower(c.email) = lower(p_email)
+   ORDER BY c.created_at, c.id
+   LIMIT 1;
+
+  IF v_contact IS NULL THEN
+    SELECT e.contact_id INTO v_contact
+      FROM public.contact_emails e
+     WHERE e.kind = 'primary' AND lower(e.email) = lower(p_email)
+     ORDER BY e.created_at, e.id
+     LIMIT 1;
+  END IF;
+
+  IF v_contact IS NULL THEN
+    INSERT INTO public.contacts (first_name, last_name, email, phone, business_name, status, source, email_unconfirmed_since)
+    VALUES (p_first_name, COALESCE(p_last_name, ''), p_email, p_phone, p_business_name, 'new_lead', 'lead_intake', now())
+    ON CONFLICT ((lower(email))) WHERE source = 'lead_intake' DO NOTHING
+    RETURNING id INTO v_contact;
+
+    IF v_contact IS NULL THEN
+      SELECT c.id INTO v_contact
+        FROM public.contacts c
+       WHERE c.source = 'lead_intake' AND lower(c.email) = lower(p_email);
+    ELSE
+      v_status := 'created';
+    END IF;
+  END IF;
+
+  IF v_contact IS NULL THEN
+    RAISE EXCEPTION 'lead_intake_record: no contact for this delivery';
+  END IF;
+
+  UPDATE public.lead_intake_deliveries SET contact_id = v_contact WHERE id = v_delivery;
+
+  INSERT INTO public.contact_notes (contact_id, body, kind, source)
+  VALUES (v_contact, p_note, 'note', 'lead_intake');
+
+  RETURN jsonb_build_object('status', v_status, 'delivery_id', v_delivery, 'contact_id', v_contact);
+END;
+$$;
+
+-- As in 0012; an address nobody has vouched for gets no invitation.
+CREATE OR REPLACE FUNCTION public.create_portal_invitation(
+  p_contact_id uuid,
+  p_email text,
+  p_token_hash text,
+  p_expires_at timestamptz,
+  p_invited_by uuid
+)
+RETURNS uuid
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_id uuid;
+BEGIN
+  PERFORM 1 FROM public.contacts c WHERE c.id = p_contact_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'contact_not_found';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.contact_emails e
+    WHERE e.contact_id = p_contact_id AND lower(e.email) = lower(trim(p_email))
+  ) THEN
+    RAISE EXCEPTION 'portal_invite_email_not_on_contact';
+  END IF;
+  IF public.contact_address_unconfirmed(p_contact_id, p_email) THEN
+    RAISE EXCEPTION 'portal_invite_address_unconfirmed';
+  END IF;
+  IF public.portal_invite_throttled(p_contact_id) THEN
+    RAISE EXCEPTION 'portal_invite_throttled';
+  END IF;
+
+  INSERT INTO public.client_portal_accounts (contact_id, status, role, invited_email, invited_at, invited_by)
+  VALUES (
+    p_contact_id,
+    'invited',
+    CASE WHEN EXISTS (
+      SELECT 1 FROM public.client_portal_accounts a
+      WHERE a.contact_id = p_contact_id AND a.status = 'active'
+    ) THEN 'secondary' ELSE 'primary' END,
+    trim(p_email),
+    now(),
+    p_invited_by
+  );
+
+  INSERT INTO public.portal_invitations (token_hash, email, contact_id, invited_by, status, expires_at)
+  VALUES (p_token_hash, trim(p_email), p_contact_id, p_invited_by, 'pending', p_expires_at)
+  RETURNING id INTO v_id;
+  RETURN v_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.reissue_portal_invitation(
+  p_account_id uuid,
+  p_token_hash text,
+  p_expires_at timestamptz,
+  p_invited_by uuid
+)
+RETURNS TABLE (invitation_id uuid, contact_id uuid, email text)
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_contact uuid;
+  v_account public.client_portal_accounts;
+  v_id uuid;
+BEGIN
+  SELECT a.contact_id INTO v_contact FROM public.client_portal_accounts a WHERE a.id = p_account_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'portal_account_not_found';
+  END IF;
+  -- Contact first, then the account: the same order create_portal_invitation takes.
+  PERFORM 1 FROM public.contacts c WHERE c.id = v_contact FOR UPDATE;
+  SELECT * INTO v_account FROM public.client_portal_accounts a WHERE a.id = p_account_id FOR UPDATE;
+  IF NOT FOUND OR v_account.contact_id IS DISTINCT FROM v_contact THEN
+    RAISE EXCEPTION 'portal_account_not_found';
+  END IF;
+  IF v_account.status NOT IN ('invited', 'deactivated') OR v_account.invited_email IS NULL THEN
+    RAISE EXCEPTION 'portal_account_not_reinvitable';
+  END IF;
+  IF v_account.user_id IS NOT NULL THEN
+    RAISE EXCEPTION 'portal_account_has_login';
+  END IF;
+  IF public.contact_address_unconfirmed(v_contact, v_account.invited_email) THEN
+    RAISE EXCEPTION 'portal_invite_address_unconfirmed';
+  END IF;
+  IF public.portal_invite_throttled(v_contact) THEN
+    RAISE EXCEPTION 'portal_invite_throttled';
+  END IF;
+
+  UPDATE public.portal_invitations i
+     SET status = 'revoked'
+   WHERE i.contact_id = v_contact
+     AND lower(i.email) = lower(v_account.invited_email)
+     AND i.status = 'pending';
+
+  INSERT INTO public.portal_invitations (token_hash, email, contact_id, invited_by, status, expires_at)
+  VALUES (p_token_hash, v_account.invited_email, v_contact, p_invited_by, 'pending', p_expires_at)
+  RETURNING id INTO v_id;
+
+  UPDATE public.client_portal_accounts a
+     SET status = 'invited', invited_at = now(), invited_by = p_invited_by
+   WHERE a.id = p_account_id;
+
+  RETURN QUERY SELECT v_id, v_contact, v_account.invited_email;
+END;
+$$;
+
+-- Leads already here. One who signs in to the portal was invited by the owner, so theirs stands.
+UPDATE public.contacts c SET email_unconfirmed_since = now()
+ WHERE c.source = 'lead_intake' AND c.email IS NOT NULL AND c.email_unconfirmed_since IS NULL
+   AND NOT EXISTS (SELECT 1 FROM public.client_portal_accounts a WHERE a.contact_id = c.id AND a.status = 'active');

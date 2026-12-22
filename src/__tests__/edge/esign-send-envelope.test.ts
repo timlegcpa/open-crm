@@ -95,6 +95,17 @@ describe('esign-send-envelope', () => {
     expect(events.map((e) => e.event_type)).toEqual(['envelope_sent', 'invite_sent', 'invite_sent']);
   });
 
+  it('sends nothing to an address the owner has not vouched for', async () => {
+    const contactId = await seedContact(w, { email: 'planted@example.com' });
+    await w.q(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [contactId]);
+    const draft = await readyDraft({ signers: [{ email: 'planted@example.com', contactId, role: 'primary' }] });
+    const before = w.emails.length;
+    const res = await send(draft.envelopeId);
+    expect(res.status).toBe(400);
+    expect((await res.json()).validation).toEqual([expect.stringContaining('press Confirm address')]);
+    expect(w.emails.length).toBe(before);
+  });
+
   it('lists every problem at once and changes nothing', async () => {
     const draft = await seedDraft(w, { signers: [{ email: 'ada@example.com' }, { email: 'alan@example.com' }], level: 'high' });
     await addField(w, draft.envelopeId, draft.signerIds[0], 5);

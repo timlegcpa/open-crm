@@ -33,6 +33,7 @@ import { recordEvent } from '../esign-finalize-envelope/lib/events.ts';
 import { createMailer, type MailDeps } from '../esign-finalize-envelope/lib/mail.ts';
 import { planMerge, sha256Bytes, type PdfTools } from '../esign-finalize-envelope/lib/pdf.ts';
 import { loadEsignSettings, smsAvailable } from '../esign-finalize-envelope/lib/settings.ts';
+import { addressUnconfirmed, addressUnconfirmedText } from '../esign-finalize-envelope/lib/signer-address.ts';
 import { resolveSignerName, SIGNER_CONTACT_COLUMNS, type SignerContact } from '../esign-finalize-envelope/lib/signer-name.ts';
 import type { EsignStorage } from '../esign-finalize-envelope/lib/storage.ts';
 import { DAY_MS, newToken, SIGNING_LINK_DAYS, signingUrl } from '../esign-finalize-envelope/lib/text.ts';
@@ -164,6 +165,7 @@ export async function sendEnvelope(
   const badIndexes = [...new Set(fields.filter((f) => f.page_index >= pages.length).map((f) => f.page_index))];
   for (const i of badIndexes) problems.push(`A field is on page ${i + 1}, which this envelope does not have.`);
   if (high) for (const s of signers) if (!s.phone_last_four) problems.push(`Signer ${s.email} needs a phone number for text message verification.`);
+  for (const s of signers) if (s.contact_id && (await addressUnconfirmed(db, s.contact_id, s.email))) problems.push(addressUnconfirmedText(s.email));
   if (problems.length > 0) {
     return {
       error: problems.length === 1 ? problems[0] : `This envelope has ${problems.length} problems to fix before it can be sent.`,

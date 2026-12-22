@@ -128,7 +128,7 @@ export function ContactEmailsManager({ contactId, kind: onlyKind }: { contactId:
       {onlyKind !== 'spouse' && unconfirmed.data && (
         <div className="flex flex-col items-start gap-1.5 rounded-md border border-border bg-muted px-3 py-2 text-[13px]">
           <p>
-            An AI assistant set the address <span className="font-medium [overflow-wrap:anywhere]">{unconfirmed.data}</span>. Your assistant and scheduled reminders send nothing there, and a start link will not work, until you confirm it is right.
+            An AI assistant or a lead form set the address <span className="font-medium [overflow-wrap:anywhere]">{unconfirmed.data}</span>. No request, reminder, envelope or portal invitation goes there, your assistant cannot email it, and a start link will not work, until you confirm it is right.
           </p>
           <Button size="xs" variant="outline" disabled={run.isPending} onClick={() => confirmAddress(confirmContactEmail, unconfirmed.data as string)}>
             Confirm address
@@ -138,7 +138,7 @@ export function ContactEmailsManager({ contactId, kind: onlyKind }: { contactId:
       {onlyKind !== 'primary' && unconfirmedSpouse.data && (
         <div className="flex flex-col items-start gap-1.5 rounded-md border border-border bg-muted px-3 py-2 text-[13px]">
           <p>
-            An AI assistant set the spouse address <span className="font-medium [overflow-wrap:anywhere]">{unconfirmedSpouse.data}</span>. No request can go there, and a start link will not work, until you confirm it is right.
+            An AI assistant set the spouse address <span className="font-medium [overflow-wrap:anywhere]">{unconfirmedSpouse.data}</span>. No request, envelope or portal invitation goes there, and a start link will not work, until you confirm it is right.
           </p>
           <Button size="xs" variant="outline" disabled={run.isPending} onClick={() => confirmAddress(confirmContactSpouseEmail, unconfirmedSpouse.data as string)}>
             Confirm address

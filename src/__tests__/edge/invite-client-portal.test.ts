@@ -130,6 +130,15 @@ describe('invite-client-portal', () => {
     expect(sent).toEqual([]);
   });
 
+  it('refuses an address the owner has not vouched for, and says what to do', async () => {
+    await db.query(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [contactId]);
+    const { d, sent } = deps();
+    const res = await invite(d, { contact_id: contactId });
+    expect([res.status, await res.json()]).toEqual([409, expect.objectContaining({ code: 'address_unconfirmed', error: expect.stringContaining('press Confirm address') })]);
+    expect(sent).toEqual([]);
+    expect((await invite(d, { contact_id: contactId, email: spouse })).status).toBe(200);
+  });
+
   it('holds three invitations a day per contact', async () => {
     await db.query(
       `INSERT INTO public.portal_invitations (email, contact_id, status, expires_at) SELECT 'old@example.com', $1, 'revoked', now() FROM generate_series(1, 3)`,

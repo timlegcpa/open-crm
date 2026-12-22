@@ -316,9 +316,11 @@ is reported as unknown and is never repeated.
 The go-ahead is something the assistant reports, and it reads text your clients write, so where
 things may go is held by the server:
 
-- An email address the assistant set on a contact or their spouse is marked until you press
-  **Confirm address** on the contact, or change it there. Until then no email, request, scheduled
-  reminder or envelope goes to it, and a start link to it does not work.
+- An email address the assistant set on a contact or their spouse, or that came in through lead
+  intake, is marked until you press **Confirm address** on the contact, or change it there. Until
+  then the assistant cannot email it, no request, scheduled reminder, envelope or portal
+  invitation goes to it, and a start link to it does not work. This covers what you send yourself,
+  apart from a group email.
 - It can fax only numbers you have faxed yourself or added under **Numbers your assistant may
   fax** on the Faxes page.
 

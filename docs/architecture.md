@@ -146,13 +146,16 @@ which nothing resends. `fax-sync` settles what was sent, brings in what was rece
 with `DOCUMENT_ENCRYPTION_KEY`) and deletes Sinch's copy. It polls because Sinch's callbacks are
 unsigned.
 
-## Addresses an AI assistant set
+## Addresses nobody has vouched for
 
-`contacts.email_unconfirmed_since` marks an address the connector wrote. Only the owner clears it
+`contacts.email_unconfirmed_since` (and `spouse_email_unconfirmed_since`) marks an address the
+connector or lead intake wrote, and `contact_emails.unconfirmed_since` keeps the mark on the row when
+another address becomes the default. Only the owner clears it
 (`confirm_contact_email`, or a change made in the CRM). Everything the connector or a schedule
 emails to `contacts.email`, and every step of a start link, asks
 `contact_email_unconfirmed(contact_id)` in the database. New code of that kind must ask it too, and
-a new connector function that writes the address must set the mark.
+a new connector function that writes the address must set the mark. Portal invitations and envelopes,
+which can go to any address on the list, ask `contact_address_unconfirmed(contact_id, email)`.
 
 ## Background work: jobs and the job runner
 
@@ -204,6 +207,7 @@ test harness:
 | `0023_board_issues` | Issues inside a board card, the owner's setting for how long a card stays in Done, and the AI connector's issue and archive tools. |
 | `0024_mcp_delete_contact` | The check around the AI connector's contact delete: the exact name, the cap of 10 in 24 hours, and the count of what goes. The delete itself is `_shared/contact-delete.ts`, shared with the owner's. |
 | `0025_connector_consent` | The marks on addresses the connector set, applied to its envelopes, and the consent version that covers the tools of 0018 to 0024. |
+| `0027_unconfirmed_addresses` | Marks an address from lead intake, keeps a mark on the address list's row, and refuses a portal invitation to a marked address. |
 
 Every migration states the schema's rules in its header, and
 `src/__tests__/db/invariants.test.ts` checks the migrated catalog against them (row-level

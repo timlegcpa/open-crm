@@ -772,7 +772,8 @@ describe('after it is sent', () => {
       },
     });
     const sent = await call('send_esign_envelope', sendArgs, deps({ toolDb: onAttempt(draft) }));
-    expect(sent.text).toMatch(/changed since it was read.*Nothing was sent/);
+    // The shared send asks about the address itself, so that one is named before the recheck.
+    expect(sent.text).toMatch(/(changed since it was read|press Confirm address).*Nothing was sent/);
     expect((await envelopes(draft.contact))[0].status).toBe('draft');
 
     const live = await sentOne(args);

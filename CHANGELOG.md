@@ -23,9 +23,12 @@
 - **An email address an assistant sets does nothing until you confirm it.** In 1.0 an assistant
   could change the address of a contact with no portal account and then send that contact a
   request, whose link opens the contact's portal. Now no request, reminder, start link, envelope
-  or email goes to such an address until you press Confirm address on the contact. Addresses an
+  or portal invitation goes to such an address, and the assistant cannot email it, until you
+  press Confirm address on the contact. A group email you send yourself still goes. Addresses an
   assistant set before the upgrade are not marked: in System, Audit log, look for contacts it
   created or whose address it corrected, and check those.
+- **The same holds for an address that came in through lead intake**, since anyone can fill in a
+  form. Leads you already have are marked by the upgrade too, unless they sign in to the portal.
 - An assistant can fax only the numbers you have faxed yourself or allowed on the Faxes page.
 - Word and Excel uploads with macros, passwords, or content linked or embedded in ways known to
   carry attacks are refused. Clients see a message asking for a plain copy or a PDF.
