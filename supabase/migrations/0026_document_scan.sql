@@ -47,6 +47,8 @@ CREATE TABLE public.document_scans (
   alerted_at timestamptz
 );
 CREATE INDEX idx_document_scans_owed ON public.document_scans (virus_scanned_at) WHERE virus_name IS NOT NULL AND alerted_at IS NULL;
+-- Locked objects are few, and every read asks for them.
+CREATE INDEX idx_document_scans_locked ON public.document_scans (storage_path) WHERE virus_name IS NOT NULL;
 CREATE INDEX idx_client_documents_storage_path ON public.client_documents (storage_path);
 
 -- Which stored object an envelope was made from. Never removed, not even with the envelope:
@@ -127,10 +129,21 @@ CREATE TRIGGER trg_esign_document_copy
 -- The one question
 -- ---------------------------------------------------------------------------
 
+-- The envelope a signed PDF belongs to, from its path. NULL for any other object.
+CREATE FUNCTION public.signed_pdf_envelope(p_path text)
+RETURNS uuid
+LANGUAGE sql
+IMMUTABLE
+SET search_path = ''
+AS $$
+  SELECT substring(lower(p_path) FROM '/esign/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.pdf$')::uuid;
+$$;
+
 -- Whether a stored object may not be opened: locked itself, or copied from a locked one by way
 -- of an envelope (esign-working/{envelope}/..., client-documents/{contact}/esign/{envelope}.pdf),
--- which may itself have been made from another envelope's signed PDF. An envelope's working file
--- stands or falls with its signed PDF. UNION drops what was seen, so a loop ends.
+-- which may itself have been made from another envelope's signed PDF. An envelope's working files
+-- and every signer's copy of its signed PDF stand or fall together, so those match by
+-- envelope. UNION drops what was seen, so a loop ends.
 -- SECURITY INVOKER: the server and the owner read both tables, and nobody else is told.
 CREATE FUNCTION public.document_object_locked(p_bucket text, p_path text)
 RETURNS boolean
@@ -147,9 +160,12 @@ AS $$
     SELECT c.source_storage_path
       FROM origin o
       JOIN public.document_copies c
-        ON c.envelope_id = substring(lower(o.path) FROM '/esign/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.pdf$')::uuid
+        ON c.envelope_id = public.signed_pdf_envelope(o.path)
   )
-  SELECT EXISTS (SELECT 1 FROM origin o JOIN public.document_scans s ON s.storage_path = o.path WHERE s.virus_name IS NOT NULL);
+  SELECT EXISTS (
+    SELECT 1 FROM origin o JOIN public.document_scans s
+        ON s.storage_path = o.path OR public.signed_pdf_envelope(s.storage_path) = public.signed_pdf_envelope(o.path)
+     WHERE s.virus_name IS NOT NULL);
 $$;
 
 -- The same, for a document. NULL when there is no such document.
@@ -484,6 +500,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.document_scan_leases TO service_r
 REVOKE ALL ON FUNCTION
   public.document_scan_lock_holds(),
   public.record_document_copy(),
+  public.signed_pdf_envelope(text),
   public.document_object_locked(text, text),
   public.document_locked(uuid),
   public.contact_document_scans(uuid),
@@ -499,7 +516,7 @@ FROM PUBLIC, anon, authenticated, service_role;
 -- Called by the owner's screens, which it refuses to anybody else.
 GRANT EXECUTE ON FUNCTION public.contact_document_scans(uuid) TO authenticated;
 -- Called by the two storage policies as the signed-in owner.
-GRANT EXECUTE ON FUNCTION public.document_object_locked(text, text) TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.document_object_locked(text, text), public.signed_pdf_envelope(text) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION
   public.document_locked(uuid),
   public.document_scan_next(integer),

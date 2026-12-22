@@ -148,6 +148,8 @@ export async function baseScenario(): Promise<Scenario> {
       },
       ...requestRpc,
       ...documentRpc,
+      /** No scanner is set up, so there is nothing to say about any document. */
+      contact_document_scans: {},
       ...boardRpc,
     },
     functions: {

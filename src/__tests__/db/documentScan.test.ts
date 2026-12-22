@@ -295,6 +295,19 @@ describe('the lock holds', () => {
     }
   });
 
+  it('a virus found in the signed PDF itself locks the envelope\'s working files and the other signer\'s copy', async () => {
+    await session(db, asServer, async (tx) => {
+      const [envelope, other] = [randomUUID(), randomUUID()];
+      const signed = (id: string) => `${randomUUID()}/esign/${id}.pdf`;
+      // No source on file: the PDF was uploaded straight into the envelope.
+      await tx.query(`INSERT INTO public.document_scans (storage_path, virus_name) VALUES ($1, 'Test.Virus')`, [signed(envelope)]);
+      expect(await locked(tx, `${envelope}/source-1.pdf`, 'esign-working')).toBe(true);
+      expect(await locked(tx, signed(envelope))).toBe(true);
+      expect(await locked(tx, `${other}/source-1.pdf`, 'esign-working')).toBe(false);
+      expect(await locked(tx, signed(other))).toBe(false);
+    });
+  });
+
   it('it follows a signed PDF into the next envelope, and the next, and a loop ends', async () => {
     await session(db, asServer, async (tx) => {
       await becomeSuperuser(tx);

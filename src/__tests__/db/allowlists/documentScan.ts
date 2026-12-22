@@ -5,7 +5,7 @@ import type { DomainAllowlist } from './types';
  * policies, and the documents screens ask for the labels, which are refused to a client.
  */
 export const allowlist: DomainAllowlist = {
-  authenticatedCallable: ['document_object_locked(text,text)', 'contact_document_scans(uuid)'],
+  authenticatedCallable: ['document_object_locked(text,text)', 'signed_pdf_envelope(text)', 'contact_document_scans(uuid)'],
   serverRpcs: [
     'document_locked(uuid)',
     'document_scan_next(integer)',
