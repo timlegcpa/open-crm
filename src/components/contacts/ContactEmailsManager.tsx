@@ -121,7 +121,7 @@ export function ContactEmailsManager({ contactId, kind: onlyKind }: { contactId:
       {onlyKind !== 'spouse' && unconfirmed.data && (
         <div className="flex flex-col items-start gap-1.5 rounded-md border border-border bg-muted px-3 py-2 text-[13px]">
           <p>
-            An AI assistant set the address <span className="font-medium [overflow-wrap:anywhere]">{unconfirmed.data}</span>. No document can be emailed there until you confirm it is right.
+            An AI assistant set the address <span className="font-medium [overflow-wrap:anywhere]">{unconfirmed.data}</span>. Your assistant and scheduled reminders send nothing there, and a start link will not work, until you confirm it is right.
           </p>
           <Button size="xs" variant="outline" disabled={run.isPending} onClick={() => confirmAddress(unconfirmed.data as string)}>
             Confirm address

@@ -196,7 +196,7 @@ function pgliteStore(): NeedsSendStore {
         };
       } catch (err) {
         const message = (err as { message?: string }).message;
-        if (message === 'contact_changed' || message === 'address_changed') return { refused: message };
+        if (message === 'contact_changed' || message === 'address_changed' || message === 'address_unconfirmed') return { refused: message };
         throw err;
       }
     },
@@ -594,6 +594,52 @@ describe('the request tools', () => {
   beforeEach(() => {
     mail.sent = [];
     mail.result = () => ({ status: 'sent', channel: 'local', id: null });
+  });
+
+  const ownerConfirms = (id: string, email: string) =>
+    db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ sub: DB_OWNER_ID, role: 'authenticated' })]);
+      expect((await tx.query(`SELECT public.confirm_contact_email($1, $2) AS ok`, [id, email])).rows).toEqual([{ ok: true }]);
+    });
+  const linksOf = (id: string) => q(`SELECT 1 FROM public.pending_signup_requests WHERE contact_id = $1`, [id]);
+
+  it('an address the assistant set gets no request and no start link until the owner confirms it', async () => {
+    const moved = await contact();
+    const corrected = await on('correct_contact_email', {
+      contact_id: moved.id, email: `moved-${seq}@example.com`, expected_current_email: moved.email, confirmed_with_user: true,
+    });
+    expect(corrected.isError, corrected.text).toBe(false);
+    const created = await on('create_contact', { first_name: 'Made', email: `made-${seq}@example.com` });
+    expect(created.isError, created.text).toBe(false);
+    const [made] = await q<{ id: string }>(`SELECT id FROM public.contacts WHERE email = $1`, [`made-${seq}@example.com`]);
+    for (const [id, email] of [[moved.id, `moved-${seq}@example.com`], [made.id, `made-${seq}@example.com`]]) {
+      const listId = await draft(id);
+      const refused = await on('send_request', go(listId, id, await tokenOf(id, listId)));
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain('Confirm address');
+      expect(await trail(listId, 'mcp_send_request')).toEqual(['attempt', 'address_unconfirmed']);
+      expect(await linksOf(id)).toEqual([]);
+      expect(await status(listId)).toBe('draft');
+      expect(mail.sent).toEqual([]);
+      await ownerConfirms(id, email);
+      const sent = await on('send_request', go(listId, id, await tokenOf(id, listId)));
+      expect(sent.isError, sent.text).toBe(false);
+      expect(await linksOf(id)).toHaveLength(1);
+      expect(mail.sent[0].to).toBe(email);
+      mail.sent = [];
+    }
+  });
+
+  it('a reminder to a marked address is refused, and gives back what it claimed', async () => {
+    const { c, listId, token } = await sentRequest();
+    await db.query(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [c.id]);
+    const before = await lastReminded(listId);
+    const refused = await on('remind_request', go(listId, c.id, token));
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toContain('Confirm address');
+    expect([await lastReminded(listId), await dayClaimed(listId)]).toEqual([before, null]);
+    expect(mail.sent).toEqual([]);
+    expect(await linksOf(c.id)).toHaveLength(1);
   });
 
   it('create, read back, send: the contact gets one email, the owner a copy, recorded as the owner', async () => {

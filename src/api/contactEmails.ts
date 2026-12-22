@@ -64,7 +64,7 @@ export async function deleteContactEmail(id: string): Promise<void> {
 
 /**
  * The contact's address, when an AI assistant set it and the owner has not confirmed it yet;
- * null otherwise. While it stands, no document can be emailed there (0022_client_emails.sql).
+ * null otherwise. While it stands, an assistant and the schedules email nothing there (0022_client_emails.sql).
  */
 export async function getUnconfirmedEmail(contactId: string): Promise<string | null> {
   const { data, error } = await getSupabase()

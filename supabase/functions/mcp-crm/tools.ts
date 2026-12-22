@@ -312,7 +312,7 @@ export const TOOLS = [
     name: 'correct_contact_email',
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     description:
-      "Correct the email address on a contact. Read the contact with get_contact first: pass its current address as expected_current_email, or null if it has none, and the call is refused unless that matches what is stored, so a correction is never built on a stale read. Refused outright for any contact with a portal account, because that address is a live sign-in route and is changed by the owner in the CRM. The previous address is not destroyed; it stays on the contact's email list. Use this to fix a wrong or outdated address, not to add a second person. Read the change back to your user (the contact, the current address and the new one) and get their go-ahead first. No document can be emailed to an address you set until the owner confirms it in the CRM.",
+      "Correct the email address on a contact. Read the contact with get_contact first: pass its current address as expected_current_email, or null if it has none, and the call is refused unless that matches what is stored, so a correction is never built on a stale read. Refused outright for any contact with a portal account, because that address is a live sign-in route and is changed by the owner in the CRM. The previous address is not destroyed; it stays on the contact's email list. Use this to fix a wrong or outdated address, not to add a second person. Read the change back to your user (the contact, the current address and the new one) and get their go-ahead first. Nothing (an email, a request or a reminder) can be sent to an address you set until the owner confirms it in the CRM.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -929,8 +929,13 @@ function boardContactRefusal(error: unknown, fn: string): string | null {
 const SENT_NOT_REWRITTEN ="That request has been sent, so it cannot be rewritten: its items hold the contact's answers. Create a new request instead.";
 
 /** Why a send that reached the publish step sent nothing, by outcome. */
+/** While contacts.email_unconfirmed_since is set (0022), nothing here emails the contact. */
+const UNCONFIRMED_ADDRESS =
+  "This contact's email address was set by an AI assistant and the owner has not confirmed it, so nothing can be emailed to it. Tell your user to open the contact in the CRM, check the address and press Confirm address, then try again. You cannot confirm it for them.";
+
 const SEND_REFUSALS: Record<Exclude<OutwardSend['status'], 'sent' | 'already_sent'>, string> = {
   changed: 'The request or its recipient changed since you read it. Read it again with list_requests and confirm with your user.',
+  address_unconfirmed: UNCONFIRMED_ADDRESS,
   gone: 'That request was deleted.',
   no_items: 'That draft has no items.',
   no_email: 'That contact has no usable email address. The owner adds one in the CRM.',
@@ -939,6 +944,7 @@ const SEND_REFUSALS: Record<Exclude<OutwardSend['status'], 'sent' | 'already_sen
 
 const REMIND_REFUSALS: Record<Exclude<OutwardRemind['status'], 'reminded'>, string> = {
   changed: 'The request or its recipient changed since you read it. Nothing was sent. Read it again with list_requests and confirm with your user.',
+  address_unconfirmed: `${UNCONFIRMED_ADDRESS} Nothing was sent.`,
   gone: 'That request was deleted. Nothing was sent.',
   not_sent: 'That request is no longer a sent request. Nothing was sent.',
   nothing_open: 'Every item on that request is already answered, so there is nothing to remind about. Nothing was sent.',
@@ -1192,7 +1198,7 @@ const EMAIL_REFUSALS: Record<string, string> = {
   system_status: 'That contact was created only to sign a document, so their address is not proven. The owner promotes them in the CRM first. Nothing was sent.',
   no_email: 'That contact has no usable email address. Nothing was sent; the owner adds one in the CRM.',
   document_not_found: 'No document with that id for that contact. List them with list_documents. Nothing was sent.',
-  address_unconfirmed: "This contact's email address was set by an AI assistant and the owner has not confirmed it, so no document can be emailed to it. Nothing was sent. Tell your user to open the contact in the CRM, check the address and press Confirm address, then call preview_client_email again. You cannot confirm it for them.",
+  address_unconfirmed: `${UNCONFIRMED_ADDRESS} Nothing was sent.`,
   expired: 'That preview is more than 30 minutes old. Nothing was sent. Call preview_client_email again and confirm it with your user.',
   changed: "The contact's email address changed since the preview. Nothing was sent. Call preview_client_email again and confirm it with your user.",
   limit: 'This contact was already emailed 3 times from here in the last 24 hours. Nothing was sent. The owner can write to them directly.',

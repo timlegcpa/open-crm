@@ -291,20 +291,20 @@ describe('client email tools', () => {
     expect(foreign.isError).toBe(true);
   });
 
-  it('hostile text cannot move a contact\'s address and have a document sent there', async () => {
+  it('hostile text cannot move a contact\'s address and have anything emailed there', async () => {
     const before = (await preview({ document_id: pdf })).json;
     const evil = `attacker-${randomUUID()}@example.test`;
     const change = { contact_id: contact, email: evil, expected_current_email: before.to.email };
     // The go-ahead is enforced...
     expect((await call('correct_contact_email', change)).isError).toBe(true);
     expect((await call('correct_contact_email', { ...change, confirmed_with_user: 'true' })).isError).toBe(true);
-    // ...but it is a flag the model sets, so the address it set carries no document.
+    // ...but it is a flag the model sets, so nothing goes to the address it set.
     expect((await call('correct_contact_email', { ...change, confirmed_with_user: true })).isError).toBe(false);
     const refused = await preview({ document_id: pdf });
     expect(refused).toMatchObject({ isError: true, text: expect.stringContaining('Confirm address') });
     expect((await call('send_client_email', sendArgs(before))).text).toContain('Confirm address');
     expect(mails).toEqual([]);
-    expect((await preview()).isError).toBe(false);
+    expect(await preview()).toMatchObject({ isError: true, text: expect.stringContaining('Confirm address') });
     // The owner confirms in the CRM (tested in db/clientEmail.test.ts); then it goes, to that address.
     await db.transaction(async (tx) => {
       await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ sub: OWNER_ID, role: 'authenticated' })]);

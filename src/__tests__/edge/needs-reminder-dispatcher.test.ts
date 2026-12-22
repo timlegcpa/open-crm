@@ -134,7 +134,7 @@ describe('needs-reminder-dispatcher', () => {
     await sentList(active, { daysAgo: 30 });
     const sent: string[] = [];
     expect(await run(deps(sent))).toEqual({
-      status: 200, body: { sent: 0, due: 0, failures: 0, skipped_zero_remaining: 0, skipped_in_progress: 0, enabled: false },
+      status: 200, body: { sent: 0, due: 0, failures: 0, skipped_zero_remaining: 0, skipped_in_progress: 0, skipped_unconfirmed: 0, enabled: false },
     });
     expect(sent).toEqual([]);
   });
@@ -150,7 +150,7 @@ describe('needs-reminder-dispatcher', () => {
     const sent: string[] = [];
     const { status, body } = await run(deps(sent));
     expect(status).toBe(200);
-    expect(body).toEqual({ sent: 1, due: 3, failures: 0, skipped_zero_remaining: 1, skipped_in_progress: 0, enabled: true });
+    expect(body).toEqual({ sent: 1, due: 3, failures: 0, skipped_zero_remaining: 1, skipped_in_progress: 0, skipped_unconfirmed: 0, enabled: true });
     expect(sent).toEqual(['ada@example.com']);
     expect((await q<{ n: number }>(`SELECT reminder_count AS n FROM public.needs_lists WHERE id = $1`, [due]))[0].n).toBe(1);
     // The next run waits for the interval again.
@@ -174,6 +174,27 @@ describe('needs-reminder-dispatcher', () => {
     expect(sent).toEqual(['ada@example.com']);
   });
 
+  it('skips a contact whose address the assistant set, without touching the reminder, and still sends the others', async () => {
+    await setSettings({ enabled: true, interval_days: 7, max_reminders: 3 });
+    const marked = await seedContact(db, { first_name: 'Hedy', email: 'hedy@example.com' });
+    await seedPortalAccount(db, marked, { email: 'hedy@example.com' });
+    await db.query(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [marked]);
+    const held = await sentList(marked, { daysAgo: 9 });
+    await sentList(active, { daysAgo: 8 });
+    const sent: string[] = [];
+    let claims = 0;
+    const d = deps(sent);
+    const claim = d.store.claimReminder;
+    d.store.claimReminder = async (id, count) => {
+      if (id === held) claims++;
+      return claim(id, count);
+    };
+    expect((await run(d)).body).toMatchObject({ sent: 1, due: 2, failures: 0, skipped_unconfirmed: 1 });
+    expect(sent).toEqual(['ada@example.com']);
+    expect(claims).toBe(0);
+    expect(await q(`SELECT reminder_count, last_reminded_at FROM public.needs_lists WHERE id = $1`, [held])).toEqual([{ reminder_count: 0, last_reminded_at: null }]);
+  });
+
   it('counts a failed email as a failure and does not advance the count', async () => {
     await setSettings({ enabled: true });
     const id = await sentList(active, { daysAgo: 8 });
@@ -185,7 +206,7 @@ describe('needs-reminder-dispatcher', () => {
   it('nothing to do is a success with zero counts', async () => {
     await setSettings({ enabled: true });
     expect(await run(deps([]))).toEqual({
-      status: 200, body: { sent: 0, due: 0, failures: 0, skipped_zero_remaining: 0, skipped_in_progress: 0, enabled: true },
+      status: 200, body: { sent: 0, due: 0, failures: 0, skipped_zero_remaining: 0, skipped_in_progress: 0, skipped_unconfirmed: 0, enabled: true },
     });
   });
 

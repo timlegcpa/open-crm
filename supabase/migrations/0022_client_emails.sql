@@ -12,7 +12,8 @@
 --     a lock per contact: the address is the one that was read out, the contact is still
 --     active and its address proven, the document is still theirs, and no more than 3 emails
 --     went to them in 24 hours (an unclear or half-finished one counts as sent).
---   * No document goes to an address the assistant set until the owner has confirmed it.
+--   * Nothing goes to an address the assistant set until the owner has confirmed it: no
+--     email, no request, no reminder, no start link.
 --   * A download link's token is stored as its SHA-256 only. It opens one document, for the
 --     contact that document belongs to, once, within 7 days. Looking never uses it up
 --     (mail scanners open links); document_link_use is the one step that does.
@@ -83,9 +84,10 @@ CREATE POLICY document_download_links_owner_select ON public.document_download_l
 
 -- The assistant reads text that clients wrote, and its go-ahead is a flag the assistant
 -- itself sets. So hostile text could have it put its own address on a contact and then send
--- a document there. This mark breaks that chain in the database: while it is set, no email
--- to the contact may carry a document (below), and only the owner, signed in to the CRM,
--- can clear it: by confirming the address, or by changing it.
+-- a document there, paste what it read into a plain email, or send a request whose start
+-- link opens the contact's portal. This mark breaks that chain in the database: while it is
+-- set none of those go (below), and only the owner, signed in to the CRM, can clear it: by
+-- confirming the address, or by changing it.
 --
 -- The two doors by which the connector writes contacts.email set it: mcp_create_contact and
 -- mcp_correct_contact_email, redefined here from 0015 and 0007 with that one change each.
@@ -94,7 +96,7 @@ CREATE POLICY document_download_links_owner_select ON public.document_download_l
 ALTER TABLE public.contacts ADD COLUMN email_unconfirmed_since timestamptz;
 
 COMMENT ON COLUMN public.contacts.email_unconfirmed_since IS
-  'When an AI assistant last set this contact''s email address; null once the owner confirmed or changed it. While set, no email to the contact may carry a document.';
+  'When an AI assistant last set this contact''s email address; null once the owner confirmed or changed it. While set, nothing is emailed to the contact by an assistant or a schedule, and no start link works.';
 
 -- The owner changing the address clears the mark, whichever way they do it: the address
 -- list's sync runs in the same session. Any other session (the connector and every server
@@ -142,6 +144,18 @@ BEGIN
     jsonb_build_object('source', 'crm', 'contact_id', p_contact_id), NULL, NULL);
   RETURN true;
 END;
+$$;
+
+-- Whether the contact's address is one the assistant set and the owner has not confirmed.
+-- THE check: whatever emails contacts.email, or opens access on the strength of it, for the
+-- connector or a schedule calls this.
+CREATE FUNCTION public.contact_email_unconfirmed(p_contact_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = ''
+AS $$
+  SELECT EXISTS (SELECT 1 FROM public.contacts c WHERE c.id = p_contact_id AND c.email_unconfirmed_since IS NOT NULL);
 $$;
 
 CREATE OR REPLACE FUNCTION public.mcp_create_contact(p_patch jsonb, p_actor uuid, p_ip text, p_user_agent text)
@@ -263,6 +277,120 @@ END;
 $$;
 
 -- ---------------------------------------------------------------------------
+-- Requests and start links
+-- ---------------------------------------------------------------------------
+
+-- Redeeming a start link opens the contact's portal, with every document in it. So a marked
+-- address gets no request, no reminder and no link, and a link it already holds opens
+-- nothing until the owner confirms the address. The four functions below are 0005's, each
+-- with ONE added call to contact_email_unconfirmed and nothing else changed. In the first
+-- two it comes after the address check: whoever sees the new address then sees its mark.
+
+CREATE OR REPLACE FUNCTION public.needs_recipient_current(p_list_id uuid, p_contact_id uuid, p_email text)
+RETURNS text
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_contact uuid;
+BEGIN
+  SELECT l.contact_id INTO v_contact FROM public.needs_lists l WHERE l.id = p_list_id FOR SHARE;
+  IF NOT FOUND THEN
+    RETURN 'gone';
+  END IF;
+  IF v_contact IS DISTINCT FROM p_contact_id THEN
+    RETURN 'contact_changed';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.contacts c
+                  WHERE c.id = p_contact_id
+                    AND lower(pg_catalog.btrim(c.email)) = lower(pg_catalog.btrim(p_email))) THEN
+    RETURN 'address_changed';
+  END IF;
+  IF public.contact_email_unconfirmed(p_contact_id) THEN RETURN 'address_unconfirmed'; END IF;
+  RETURN 'ok';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.needs_issue_start_link(
+  p_list_id uuid,
+  p_contact_id uuid,
+  p_email text,
+  p_token_hash text,
+  p_expires_at timestamptz,
+  p_actor uuid
+)
+RETURNS uuid
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_contact uuid;
+  v_email text := lower(pg_catalog.btrim(p_email));
+  v_id uuid;
+BEGIN
+  SELECT l.contact_id INTO v_contact FROM public.needs_lists l WHERE l.id = p_list_id FOR UPDATE;
+  IF NOT FOUND OR v_contact IS DISTINCT FROM p_contact_id THEN
+    RAISE EXCEPTION 'contact_changed';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.contacts c
+                  WHERE c.id = p_contact_id AND lower(pg_catalog.btrim(c.email)) = v_email) THEN
+    RAISE EXCEPTION 'address_changed';
+  END IF;
+  IF public.contact_email_unconfirmed(p_contact_id) THEN RAISE EXCEPTION 'address_unconfirmed'; END IF;
+  INSERT INTO public.pending_signup_requests (email, contact_id, needs_list_id, token_hash, expires_at, created_by)
+  VALUES (v_email, p_contact_id, p_list_id, p_token_hash, p_expires_at, p_actor)
+  RETURNING id INTO v_id;
+  RETURN v_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.start_link_access_revoked(p_contact_id uuid, p_email text, p_list_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = ''
+AS $$
+  SELECT p_contact_id IS NULL
+      OR public.contact_email_unconfirmed(p_contact_id)
+      OR (EXISTS (SELECT 1 FROM public.client_portal_accounts a
+                   WHERE a.contact_id = p_contact_id AND a.status IN ('suspended', 'deactivated'))
+          AND NOT EXISTS (SELECT 1 FROM public.client_portal_accounts a
+                           WHERE a.contact_id = p_contact_id AND a.status = 'active'))
+      OR (EXISTS (SELECT 1 FROM public.client_portal_accounts a
+                   WHERE a.contact_id = p_contact_id AND a.status IN ('suspended', 'deactivated')
+                     AND lower(a.invited_email) = lower(pg_catalog.btrim(p_email)))
+          AND NOT EXISTS (SELECT 1 FROM public.client_portal_accounts a
+                           WHERE a.contact_id = p_contact_id AND a.status IN ('invited', 'active')
+                             AND lower(a.invited_email) = lower(pg_catalog.btrim(p_email))))
+      OR NOT EXISTS (SELECT 1 FROM public.needs_lists l
+                      WHERE l.id = p_list_id AND l.contact_id = p_contact_id AND l.status <> 'closed')
+      OR NOT (EXISTS (SELECT 1 FROM public.contacts c
+                       WHERE c.id = p_contact_id AND lower(pg_catalog.btrim(c.email)) = lower(pg_catalog.btrim(p_email)))
+              OR EXISTS (SELECT 1 FROM public.contact_emails e
+                          WHERE e.contact_id = p_contact_id AND e.kind = 'primary'
+                            AND lower(pg_catalog.btrim(e.email)) = lower(pg_catalog.btrim(p_email))))
+      OR EXISTS (SELECT 1 FROM public.client_portal_accounts a
+                  WHERE a.contact_id = p_contact_id AND a.status = 'active' AND a.user_id IS NOT NULL);
+$$;
+
+CREATE OR REPLACE FUNCTION public.claim_start_link(p_id uuid, p_claim uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  UPDATE public.pending_signup_requests r
+     SET claim = p_claim, claimed_at = now()
+   WHERE r.id = p_id
+     AND r.status = 'pending'
+     AND r.expires_at > now()
+     AND NOT public.contact_email_unconfirmed(r.contact_id)
+     AND (r.claim IS NULL OR r.claim = p_claim OR r.claimed_at < now() - interval '5 minutes');
+  RETURN FOUND;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- The connector's email
 -- ---------------------------------------------------------------------------
 
@@ -279,12 +407,13 @@ AS $$
     WHEN c.archived_at IS NOT NULL THEN 'archived'
     WHEN c.status = 'esign_signer' THEN 'system_status'
     WHEN COALESCE(btrim(c.email), '') = '' THEN 'no_email'
+    WHEN public.contact_email_unconfirmed(c.id) THEN 'address_unconfirmed'
   END
   FROM (SELECT p_contact_id AS wanted) w LEFT JOIN public.contacts c ON c.id = w.wanted;
 $$;
 
 -- Write the preview. Nothing is sent. A document that is not this contact's answers as a
--- missing one. The address and its mark are read in one statement.
+-- missing one. The address read here is checked again, with its mark, in the claim.
 CREATE FUNCTION public.mcp_preview_client_email(
   p_contact_id uuid, p_subject text, p_body text, p_document_id uuid, p_actor uuid, p_ip text, p_user_agent text)
 RETURNS jsonb
@@ -300,15 +429,12 @@ BEGIN
   IF v_refusal IS NOT NULL THEN
     RETURN jsonb_build_object('outcome', v_refusal);
   END IF;
-  SELECT c.first_name, c.last_name, btrim(c.email) AS email, c.email_unconfirmed_since INTO v_contact FROM public.contacts c WHERE c.id = p_contact_id;
+  SELECT c.first_name, c.last_name, btrim(c.email) AS email INTO v_contact FROM public.contacts c WHERE c.id = p_contact_id;
   IF p_document_id IS NOT NULL THEN
     SELECT d.original_filename INTO v_document_name
       FROM public.client_documents d WHERE d.id = p_document_id AND d.contact_id = p_contact_id;
     IF NOT FOUND THEN
       RETURN jsonb_build_object('outcome', 'document_not_found');
-    END IF;
-    IF v_contact.email_unconfirmed_since IS NOT NULL THEN
-      RETURN jsonb_build_object('outcome', 'address_unconfirmed');
     END IF;
   END IF;
 
@@ -346,7 +472,7 @@ AS $$
 DECLARE
   v_row public.client_emails%ROWTYPE;
   v_refusal text;
-  v_contact record;
+  v_email text;
   v_sent integer;
 BEGIN
   -- One claim at a time per contact, so two sends cannot both be the third.
@@ -361,16 +487,15 @@ BEGIN
   IF v_row.expires_at <= now() THEN
     RETURN jsonb_build_object('outcome', 'expired');
   END IF;
+  -- The contact is locked first, so an address correction either landed already and is seen
+  -- here with its mark, or waits until this claim is done.
+  PERFORM 1 FROM public.contacts c WHERE c.id = p_contact_id FOR SHARE;
   v_refusal := public.client_email_refusal(p_contact_id);
   IF v_refusal IS NOT NULL THEN
     RETURN jsonb_build_object('outcome', v_refusal);
   END IF;
-  SELECT btrim(c.email) AS email, c.email_unconfirmed_since INTO v_contact FROM public.contacts c WHERE c.id = p_contact_id;
-  -- document_name outlives the document, so it says whether this email was to carry one.
-  IF v_row.document_name IS NOT NULL AND v_contact.email_unconfirmed_since IS NOT NULL THEN
-    RETURN jsonb_build_object('outcome', 'address_unconfirmed');
-  END IF;
-  IF lower(v_contact.email) IS DISTINCT FROM lower(v_row.recipient) THEN
+  SELECT btrim(c.email) INTO v_email FROM public.contacts c WHERE c.id = p_contact_id;
+  IF lower(v_email) IS DISTINCT FROM lower(v_row.recipient) THEN
     RETURN jsonb_build_object('outcome', 'changed');
   END IF;
   SELECT count(*)::integer INTO v_sent FROM public.client_emails e
@@ -380,7 +505,7 @@ BEGIN
     RETURN jsonb_build_object('outcome', 'limit');
   END IF;
 
-  -- A preview whose document is gone is not sent without it.
+  -- A preview whose document is gone is not sent without it (its name outlives it).
   IF v_row.document_name IS NOT NULL THEN
     IF NOT EXISTS (SELECT 1 FROM public.client_documents d WHERE d.id = v_row.document_id AND d.contact_id = p_contact_id) THEN
       RETURN jsonb_build_object('outcome', 'document_not_found');
@@ -494,6 +619,7 @@ GRANT UPDATE (used_at, expires_at) ON public.document_download_links TO service_
 REVOKE ALL ON FUNCTION
   public.contacts_keep_email_mark(),
   public.confirm_contact_email(uuid, text),
+  public.contact_email_unconfirmed(uuid),
   public.client_email_refusal(uuid),
   public.mcp_preview_client_email(uuid, text, text, uuid, uuid, text, text),
   public.mcp_client_email(uuid, uuid),
@@ -504,6 +630,7 @@ REVOKE ALL ON FUNCTION
 FROM PUBLIC, anon, authenticated, service_role;
 
 GRANT EXECUTE ON FUNCTION
+  public.contact_email_unconfirmed(uuid),
   public.client_email_refusal(uuid),
   public.mcp_preview_client_email(uuid, text, text, uuid, uuid, text, text),
   public.mcp_client_email(uuid, uuid),

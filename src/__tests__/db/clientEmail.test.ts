@@ -3,6 +3,7 @@
 // opens one document once.
 import type { PGlite } from '@electric-sql/pglite';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   as, asAnon, asClient, asOwner, asServer, count, createDb, expectDenied, OWNER_ID, seedContact, seedCore, seedPortalAccount, session,
@@ -215,8 +216,9 @@ describe('the download link', () => {
 });
 
 // A text the assistant reads may be hostile, and confirmed_with_user is only a flag the
-// model sets. So no document goes to an address the assistant itself put on the contact
-// until the owner has confirmed that address in the CRM.
+// model sets. So nothing it can send (an email, a request, a start link into the portal) goes
+// to an address the assistant itself put on the contact until the owner has confirmed it in
+// the CRM. Plain emails too: the model can paste what it read into the body.
 describe('an address the assistant set', () => {
   const correct = async (tx: Tx, email: string, expected: string | null, id = contact) =>
     (await tx.query<{ r: R }>(`SELECT public.mcp_correct_contact_email($1, $2, $3, $4, NULL, NULL) AS r`, [id, email, expected, OWNER_ID])).rows[0].r;
@@ -253,22 +255,22 @@ describe('an address the assistant set', () => {
     });
   });
 
-  it('correct, then preview: a document is refused, plain text is not', async () => {
+  it('correct, then preview: refused, with a document or without', async () => {
     await session(db, asServer, async (tx) => {
       expect((await correct(tx, 'attacker@example.test', 'mine@example.test', mine)).outcome).toBe('updated');
       expect(await marked(tx, mine)).toBe(true);
       expect(await preview(tx, mine, myDoc)).toEqual({ outcome: 'address_unconfirmed' });
-      const plain = await preview(tx, mine);
-      expect(plain.outcome).toBe('ok');
-      expect((await claim(tx, plain.email.id, mine, null)).outcome).toBe('claimed');
+      expect(await preview(tx, mine)).toEqual({ outcome: 'address_unconfirmed' });
     });
   });
 
   it('preview, then correct, then claim: refused, also when the old address is put back', async () => {
     await session(db, asServer, async (tx) => {
       const { email } = await preview(tx, mine, myDoc);
+      const plain = (await preview(tx, mine)).email;
       await correct(tx, 'attacker@example.test', 'mine@example.test', mine);
       expect(await claim(tx, email.id, mine)).toEqual({ outcome: 'address_unconfirmed' });
+      expect(await claim(tx, plain.id, mine, null)).toEqual({ outcome: 'address_unconfirmed' });
       await correct(tx, 'mine@example.test', 'attacker@example.test', mine);
       expect(await marked(tx, mine)).toBe(true);
       expect(await claim(tx, email.id, mine)).toEqual({ outcome: 'address_unconfirmed' });
@@ -358,6 +360,86 @@ describe('an address the assistant set', () => {
           AND (p.prosrc ~* 'INSERT\\s+INTO\\s+public\\.contacts\\M' OR p.prosrc ~* '(SET|,)\\s*email\\s*=' OR p.prosrc ~* '(INTO|UPDATE)\\s+public\\.contact_emails')
         ORDER BY 1`);
     expect(rows).toEqual([{ fn: 'mcp_correct_contact_email', marks: true }, { fn: 'mcp_create_contact', marks: true }]);
+  });
+
+  it('the claim locks the contact before it reads the mark, so no correction lands in between', async () => {
+    const { rows } = await db.query<{ src: string }>(`SELECT prosrc AS src FROM pg_proc WHERE proname = 'mcp_claim_client_email'`);
+    const lock = rows[0].src.search(/FROM public\.contacts c WHERE c\.id = p_contact_id FOR SHARE/);
+    expect(lock).toBeGreaterThan(-1);
+    expect(lock).toBeLessThan(rows[0].src.indexOf('client_email_refusal'));
+  });
+
+  describe('requests and start links', () => {
+    const HASH2 = 'ef'.repeat(32);
+    const LATER = `now() + interval '14 days'`;
+    /** A draft request of a contact, as the server. */
+    const draft = async (tx: Tx, id: string) =>
+      (await tx.query<{ id: string }>(`INSERT INTO public.needs_lists (contact_id, title) VALUES ($1, 'Files') RETURNING id`, [id])).rows[0].id;
+    const issue = (list: string, id: string, email: string): [string, unknown[]] =>
+      [`SELECT public.needs_issue_start_link($1, $2, $3, '${HASH2}', ${LATER}, NULL) AS r`, [list, id, email]];
+    const word = async (tx: Tx, sql: string, params: unknown[]) => (await tx.query<{ r: unknown }>(sql, params)).rows[0].r;
+
+    it('correct, then send: no link, nothing published, no reminder; after the owner confirms, all of it', async () => {
+      await session(db, asServer, async (tx) => {
+        const list = await draft(tx, mine);
+        await correct(tx, 'new@example.test', 'mine@example.test', mine);
+        expect(await tryIn(tx, ...issue(list, mine, 'new@example.test'))).toBe('address_unconfirmed');
+        expect((await tx.query(`SELECT 1 FROM public.pending_signup_requests WHERE contact_id = $1`, [mine])).rows).toEqual([]);
+        const send = `SELECT public.needs_send_list($1, (SELECT content_version FROM public.needs_lists WHERE id = $1), $2, $3) AS r`;
+        expect(await word(tx, send, [list, mine, 'new@example.test'])).toBe('address_unconfirmed');
+        expect(await word(tx, `SELECT public.needs_recipient_current($1, $2, $3) AS r`, [list, mine, 'new@example.test'])).toBe('address_unconfirmed');
+        await become(tx, asOwner, () => confirm(tx, 'new@example.test', mine));
+        expect(await tryIn(tx, ...issue(list, mine, 'new@example.test'))).toBeNull();
+        expect(await word(tx, send, [list, mine, 'new@example.test'])).toBe('sent');
+      });
+    });
+
+    it('a link already issued is refused at every step of its redemption while the address is marked', async () => {
+      await session(db, asServer, async (tx) => {
+        const list = await draft(tx, mine);
+        const id = await word(tx, ...issue(list, mine, 'mine@example.test'));
+        const claimId = '30000000-0000-4000-8000-000000000001';
+        const revoked = () => word(tx, `SELECT access_revoked AS r FROM public.start_link_lookup('${HASH2}')`, []);
+        const take = () => word(tx, `SELECT public.claim_start_link($1, $2) AS r`, [id, claimId]);
+        const user = '30000000-0000-4000-8000-000000000002';
+        const link = () => word(tx, `SELECT public.link_start_link($1, $2, $3) AS r`, [id, user, claimId]);
+        await asSuper(tx);
+        await tx.query(`INSERT INTO auth.users (id, email) VALUES ($1, 'mine@example.test')`, [user]);
+        await tx.exec('SET LOCAL ROLE service_role');
+        const mark = () => tx.query(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [mine]);
+
+        expect(await revoked()).toBe(false);
+        await mark();
+        expect(await revoked()).toBe(true);
+        expect(await take()).toBe(false);
+        // Marked after the claim was taken: the last step still refuses, and opens no account.
+        await become(tx, asOwner, () => confirm(tx, 'mine@example.test', mine));
+        expect(await take()).toBe(true);
+        await mark();
+        expect(await link()).toBeNull();
+        expect((await tx.query(`SELECT 1 FROM public.client_portal_accounts WHERE contact_id = $1`, [mine])).rows).toEqual([]);
+        // The owner confirms the same address: the same link works.
+        await become(tx, asOwner, () => confirm(tx, 'mine@example.test', mine));
+        expect(await revoked()).toBe(false);
+        expect(await link()).not.toBeNull();
+      });
+    });
+
+    it('each function redefined here is 0005\'s, plus its one call to contact_email_unconfirmed', () => {
+      const body = (file: string, fn: string) => {
+        const sql = readFileSync(new URL(`../../../supabase/migrations/${file}`, import.meta.url), 'utf8');
+        const at = sql.search(new RegExp(`CREATE (OR REPLACE )?FUNCTION public\\.${fn}\\(`));
+        return sql.slice(at, sql.indexOf('\n$$;', at)).replace('CREATE OR REPLACE', 'CREATE').split('\n').filter((l) => !l.trim().startsWith('--'));
+      };
+      for (const fn of ['needs_recipient_current', 'needs_issue_start_link', 'start_link_access_revoked', 'claim_start_link']) {
+        const before = body('0005_requests.sql', fn);
+        const after = body('0022_client_emails.sql', fn);
+        const added = after.filter((l) => !before.includes(l));
+        expect(before.filter((l) => !after.includes(l)), fn).toEqual([]);
+        expect(added.filter((l) => l.includes('contact_email_unconfirmed(')), fn).toHaveLength(1);
+        expect(added.length, fn).toBeLessThanOrEqual(2);
+      }
+    });
   });
 
   it('a link already sent stays with the email it went in: a later address cannot get it again', async () => {

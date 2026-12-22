@@ -62,7 +62,9 @@ export function createNeedsSendStore(deps: {
         p_actor: actorId,
       });
       if (error) {
-        if (error.message === 'contact_changed' || error.message === 'address_changed') return { refused: error.message };
+        if (error.message === 'contact_changed' || error.message === 'address_changed' || error.message === 'address_unconfirmed') {
+          return { refused: error.message };
+        }
         throw error;
       }
       return { id: data as string };

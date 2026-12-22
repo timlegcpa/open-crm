@@ -12,9 +12,11 @@ import {
   type NeedsSendStore,
   type SendNeedsDeps,
 } from '../../../supabase/functions/send-needs-list/handler';
+import { createNeedsSendStore } from '../../../supabase/functions/send-needs-list/store';
 import type { SendResult } from '../../../supabase/functions/_shared/outbound';
 import type { OrgIdentity } from '../../../supabase/functions/_shared/organization';
 import { sha256Hex } from '../../../supabase/functions/_shared/crypto';
+import { serviceClient } from './pgliteClient';
 import { CREDENTIALS, describeEdgeContract, edgeRequest, fakeOwnerAuth, throwInternal } from './contract';
 
 const SITE = 'https://crm.example.com';
@@ -73,7 +75,7 @@ function pgliteStore(sent: Sent[], status: () => SendResult = () => ({ status: '
           [listId, contactId, email, tokenHash, expiresAt.toISOString(), actorId]))[0];
       } catch (err) {
         const message = (err as Error).message;
-        if (message === 'contact_changed' || message === 'address_changed') return { refused: message };
+        if (message === 'contact_changed' || message === 'address_changed' || message === 'address_unconfirmed') return { refused: message };
         throw err;
       }
     },
@@ -301,6 +303,38 @@ describe('send-needs-list: send', () => {
       const minted = await links(id);
       expect(minted.map((r) => r.status)).toEqual(contactId === noAccount ? ['expired'] : []);
     }
+  });
+
+  it('an address the assistant set gets nothing, account or not, and the owner is told to confirm it', async () => {
+    for (const contactId of [withAccount, noAccount]) {
+      const sent: Sent[] = [];
+      const id = await draft(contactId);
+      const other = await draft(contactId);
+      await call(deps([]), { list_id: other });
+      const before = await links(other);
+      await db.query(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [contactId]);
+      for (const body of [{ list_id: id }, { list_id: other, remind: true }]) {
+        const res = await call(deps(sent), body);
+        const answer = await res.json();
+        expect([res.status, answer.code]).toEqual([409, 'address_unconfirmed']);
+        expect(answer.error).toContain('Confirm address');
+      }
+      expect((await listRow(id)).status).toBe('draft');
+      expect((await listRow(other)).reminder_count).toBe(0);
+      expect(await links(id)).toEqual([]);
+      expect(await links(other)).toEqual(before);
+      expect(sent).toEqual([]);
+    }
+  });
+
+  it('the real store names an unconfirmed address as a refusal, never as a failure', async () => {
+    const id = await draft(noAccount);
+    const store = createNeedsSendStore({ server: serviceClient(db) as never, org: { load: async () => ORG }, outbound: {} as never });
+    const issue = () => store.issueStartLink({
+      listId: id, contactId: noAccount, email: `grace-${n}@example.com`, tokenHash: 'cd'.repeat(32), expiresAt: new Date(Date.now() + 60_000), actorId: null,
+    });
+    await db.query(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [noAccount]);
+    expect(await issue()).toEqual({ refused: 'address_unconfirmed' });
   });
 
   it('refuses a list already sent, an empty draft, a contact without an address, a missing list', async () => {

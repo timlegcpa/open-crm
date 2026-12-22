@@ -20,17 +20,17 @@ import { remindList, sendList, type NeedsSendStore } from '../send-needs-list/ha
 
 export type OutwardSend =
   | { status: 'sent'; email: boolean | null }
-  | { status: 'already_sent' | 'changed' | 'gone' | 'no_items' | 'no_email' | 'not_draft' };
+  | { status: 'already_sent' | 'changed' | 'address_unconfirmed' | 'gone' | 'no_items' | 'no_email' | 'not_draft' };
 
 export type OutwardRemind =
   | { status: 'reminded'; email: 'sent' | 'unknown'; remaining: number }
-  | { status: 'not_sent' | 'nothing_open' | 'no_email' | 'email_failed' | 'changed' | 'in_progress' | 'gone' };
+  | { status: 'not_sent' | 'nothing_open' | 'no_email' | 'email_failed' | 'changed' | 'address_unconfirmed' | 'in_progress' | 'gone' };
 
 /** Whether the owner's copy went: 'failed' covers no owner address too. */
 export type OwnerCopy = 'sent' | 'failed' | 'unknown';
 
 /** The publish refusals this arm knows. Any other is reported as 'changed': nothing was sent. */
-const SEND_REFUSED = ['already_sent', 'changed', 'gone', 'no_items', 'no_email', 'not_draft'] as const;
+const SEND_REFUSED = ['already_sent', 'changed', 'address_unconfirmed', 'gone', 'no_items', 'no_email', 'not_draft'] as const;
 
 /** What the owner's copy says went out. */
 export interface Receipt {
