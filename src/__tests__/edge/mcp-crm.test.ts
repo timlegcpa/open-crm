@@ -194,7 +194,6 @@ function pgliteStore(): NeedsSendStore {
       const [row] = await q<never>(`SELECT first_name, email FROM public.needs_recipient($1)`, [id]);
       return row ?? null;
     },
-    recipientUnconfirmed: async (id) => (await q<{ r: boolean }>(`SELECT public.needs_recipient_unconfirmed($1) AS r`, [id]))[0].r,
     async countItems(id) {
       return (await q<{ n: number }>(`SELECT count(*)::int AS n FROM public.needs_items WHERE list_id = $1`, [id]))[0].n;
     },
@@ -221,7 +220,7 @@ function pgliteStore(): NeedsSendStore {
         };
       } catch (err) {
         const message = (err as { message?: string }).message;
-        if (message === 'contact_changed' || message === 'address_changed' || message === 'address_unconfirmed') return { refused: message };
+        if (message === 'contact_changed' || message === 'address_changed') return { refused: message };
         throw err;
       }
     },
@@ -652,14 +651,9 @@ describe('the request tools', () => {
     mail.result = () => ({ status: 'sent', channel: 'local', id: null });
   });
 
-  const ownerConfirms = (id: string, email: string) =>
-    db.transaction(async (tx) => {
-      await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ sub: DB_OWNER_ID, role: 'authenticated' })]);
-      expect((await tx.query(`SELECT public.confirm_contact_email($1, $2) AS ok`, [id, email])).rows).toEqual([{ ok: true }]);
-    });
   const linksOf = (id: string) => q(`SELECT 1 FROM public.pending_signup_requests WHERE contact_id = $1`, [id]);
 
-  it('an address the assistant set gets no request and no start link until the owner confirms it', async () => {
+  it('an address the assistant set gets a request at once, with a link into the portal', async () => {
     const moved = await contact();
     const corrected = await on('correct_contact_email', {
       contact_id: moved.id, email: `moved-${seq}@example.com`, expected_current_email: moved.email, confirmed_with_user: true,
@@ -670,32 +664,12 @@ describe('the request tools', () => {
     const [made] = await q<{ id: string }>(`SELECT id FROM public.contacts WHERE email = $1`, [`made-${seq}@example.com`]);
     for (const [id, email] of [[moved.id, `moved-${seq}@example.com`], [made.id, `made-${seq}@example.com`]]) {
       const listId = await draft(id);
-      const refused = await on('send_request', go(listId, id, await tokenOf(id, listId)));
-      expect(refused.isError).toBe(true);
-      expect(refused.text).toContain('Confirm address');
-      expect(await trail(listId, 'mcp_send_request')).toEqual(['attempt', 'address_unconfirmed']);
-      expect(await linksOf(id)).toEqual([]);
-      expect(await status(listId)).toBe('draft');
-      expect(mail.sent).toEqual([]);
-      await ownerConfirms(id, email);
       const sent = await on('send_request', go(listId, id, await tokenOf(id, listId)));
       expect(sent.isError, sent.text).toBe(false);
       expect(await linksOf(id)).toHaveLength(1);
       expect(mail.sent[0].to).toBe(email);
       mail.sent = [];
     }
-  });
-
-  it('a reminder to a marked address is refused, and gives back what it claimed', async () => {
-    const { c, listId, token } = await sentRequest();
-    await db.query(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [c.id]);
-    const before = await lastReminded(listId);
-    const refused = await on('remind_request', go(listId, c.id, token));
-    expect(refused.isError).toBe(true);
-    expect(refused.text).toContain('Confirm address');
-    expect([await lastReminded(listId), await dayClaimed(listId)]).toEqual([before, null]);
-    expect(mail.sent).toEqual([]);
-    expect(await linksOf(c.id)).toHaveLength(1);
   });
 
   it('create, read back, send: the contact gets one email, the owner a copy, recorded as the owner', async () => {
@@ -1331,41 +1305,13 @@ describe('the request tools', () => {
     expect(mail.sent[0].to).toBe(`spouse-${seq}@example.com`);
   });
 
-  it('nothing goes to a spouse address the connector set, though it may be drafted to, until the owner confirms it', async () => {
+  it('a spouse address the connector set gets the request it drafts, with no step in the CRM', async () => {
     const c = await contact();
-    await seedPortalAccount(db, c.id, { email: c.email });
-    const stranger = `stranger-${seq}@example.com`;
-    const updated = await on('update_contact', { contact_id: c.id, spouse_first_name: 'Ada', spouse_email: stranger, confirmed_with_user: true });
-    expect(updated.json().note).toMatch(/until the owner confirms it/);
-    const made = (await on('create_request', { contact_id: c.id, title: 'T', recipient: 'spouse', items: [ITEMS[0]] })).json();
-    const listId = made.created.id;
-    expect(made.before_sending).toMatch(/owner has not confirmed it.*You cannot confirm it for them/);
-    const token = await tokenOf(c.id, listId);
-    const rewritten = await on('update_request', { list_id: listId, contact_id: c.id, review_token: token, title: 'T', items: [ITEMS[0]] });
-    expect(rewritten.json().before_sending).toBe(made.before_sending);
-    expect((await on('list_requests', { contact_id: c.id })).json().requests[0].before_sending).toBe(made.before_sending);
-
-    const send = await on('send_request', go(listId, c.id, await tokenOf(c.id, listId)));
-    expect([send.isError, send.text]).toEqual([true, expect.stringMatching(/owner has not confirmed it.*Nothing was sent\./)]);
-    expect(await q(`SELECT 1 FROM public.pending_signup_requests WHERE contact_id = $1`, [c.id])).toEqual([]);
-    expect([await status(listId), mail.sent, await trail(listId, 'mcp_send_request')]).toEqual(['draft', [], ['attempt', 'address_unconfirmed']]);
-
-    // Out already (sent before the address was changed): not reminded and not added to.
-    await db.query(`UPDATE public.needs_lists SET status = 'sent', sent_at = now() WHERE id = $1`, [listId]);
-    const out = go(listId, c.id, await tokenOf(c.id, listId));
-    expect((await on('remind_request', out)).text).toMatch(/owner has not confirmed it.*Nothing was sent/);
-    expect(await dayClaimed(listId)).toBeNull();
-    expect((await on('add_to_request', { ...out, items: [{ label: 'More' }] })).text).toMatch(/owner has not confirmed it.*Nothing was added/);
-    expect(mail.sent).toEqual([]);
-
-    // The owner's session confirms it, and the same request goes.
-    await db.transaction(async (tx) => {
-      await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ sub: DB_OWNER_ID, role: 'authenticated' })]);
-      await tx.exec('SET LOCAL ROLE authenticated');
-      await tx.query(`SELECT public.confirm_contact_spouse_email($1, $2)`, [c.id, stranger]);
-    });
-    expect((await on('remind_request', go(listId, c.id, await tokenOf(c.id, listId)))).isError).toBe(false);
-    expect(mail.sent[0].to).toBe(stranger);
+    const spouse = `new-spouse-${seq}@example.com`;
+    expect((await on('update_contact', { contact_id: c.id, spouse_first_name: 'Ada', spouse_email: spouse, confirmed_with_user: true })).isError).toBe(false);
+    const listId = (await on('create_request', { contact_id: c.id, title: 'T', recipient: 'spouse', items: [ITEMS[0]] })).json().created.id;
+    expect((await on('send_request', go(listId, c.id, await tokenOf(c.id, listId)))).isError).toBe(false);
+    expect(mail.sent[0].to).toBe(spouse);
   });
 
   it('the download tool returns the owner page and counts, never a file name or an answer', async () => {

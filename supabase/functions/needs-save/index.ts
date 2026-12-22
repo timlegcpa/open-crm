@@ -103,12 +103,6 @@ Deno.serve(
       if (error) throw error;
     },
 
-    async recipientUnconfirmed(listId) {
-      const { data, error } = await server.rpc('needs_recipient_unconfirmed', { p_list_id: listId });
-      if (error) throw error;
-      return data !== false;
-    },
-
     async loadContact(contactId) {
       const { data, error } = await server.from('contacts').select('first_name, last_name, business_name, email, spouse_first_name, spouse_email').eq('id', contactId).maybeSingle();
       if (error) throw error;

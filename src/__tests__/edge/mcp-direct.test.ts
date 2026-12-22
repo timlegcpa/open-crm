@@ -335,27 +335,16 @@ describe('client email tools', () => {
     expect(foreign.isError).toBe(true);
   });
 
-  it('hostile text cannot move a contact\'s address and have anything emailed there', async () => {
+  it('an address the assistant corrected can be emailed at once; an email prepared for the old one is not sent', async () => {
     const before = (await preview({ document_id: pdf })).json;
-    const evil = `attacker-${randomUUID()}@example.test`;
-    const change = { contact_id: contact, email: evil, expected_current_email: before.to.email };
-    // The go-ahead is enforced...
+    const next = `new-${randomUUID()}@example.test`;
+    const change = { contact_id: contact, email: next, expected_current_email: before.to.email };
     expect((await call('correct_contact_email', change)).isError).toBe(true);
-    expect((await call('correct_contact_email', { ...change, confirmed_with_user: 'true' })).isError).toBe(true);
-    // ...but it is a flag the model sets, so nothing goes to the address it set.
     expect((await call('correct_contact_email', { ...change, confirmed_with_user: true })).isError).toBe(false);
-    const refused = await preview({ document_id: pdf });
-    expect(refused).toMatchObject({ isError: true, text: expect.stringContaining('Confirm address') });
-    expect((await call('send_client_email', sendArgs(before))).text).toContain('Confirm address');
+    expect((await call('send_client_email', sendArgs(before))).text).toMatch(/address changed since the preview/);
     expect(mails).toEqual([]);
-    expect(await preview()).toMatchObject({ isError: true, text: expect.stringContaining('Confirm address') });
-    // The owner confirms in the CRM (tested in db/clientEmail.test.ts); then it goes, to that address.
-    await db.transaction(async (tx) => {
-      await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ sub: OWNER_ID, role: 'authenticated' })]);
-      expect((await tx.query(`SELECT public.confirm_contact_email($1, $2) AS ok`, [contact, evil])).rows).toEqual([{ ok: true }]);
-    });
     expect((await call('send_client_email', sendArgs((await preview({ document_id: pdf })).json))).isError).toBe(false);
-    expect(clientMails().map((m) => m.to)).toEqual([evil]);
+    expect(clientMails().map((m) => m.to)).toEqual([next]);
   });
 
   it('the download link is only in the client\'s email, and opens that document once', async () => {

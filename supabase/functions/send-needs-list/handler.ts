@@ -4,9 +4,7 @@
 // A request goes to its contact, or to the contact's spouse or partner when the owner chose
 // that. The address, the name and whether that person can sign in all come from the
 // database's one resolver (needs_recipient, needs_recipient_has_login), and there is no
-// falling back from one person to the other: with no address, nothing is sent. Nor is
-// anything sent, linked or added while the address is one the AI connector set and the
-// owner has not confirmed (needs_recipient_unconfirmed).
+// falling back from one person to the other: with no address, nothing is sent.
 //
 // Owner only over HTTP. The AI connector (mcp-crm) never calls this endpoint: it runs the
 // same send and reminder in its own process, through the exported sendList and remindList
@@ -90,12 +88,12 @@ export interface ListProgress {
   required_open: number;
 }
 
-export type SendOutcome = 'sent' | 'already_sent' | 'changed' | 'contact_changed' | 'address_changed' | 'address_unconfirmed' | 'gone' | 'not_draft';
-export type RecipientCheck = 'ok' | 'gone' | 'contact_changed' | 'address_changed' | 'address_unconfirmed';
+export type SendOutcome = 'sent' | 'already_sent' | 'changed' | 'contact_changed' | 'address_changed' | 'gone' | 'not_draft';
+export type RecipientCheck = 'ok' | 'gone' | 'contact_changed' | 'address_changed';
 /** needs_add_items's answer; 'invalid' is an item the tables refused. */
 export type AddOutcome =
   | { status: 'added'; added: number; reopened: boolean; content_version: number }
-  | { status: 'gone' | 'not_open' | 'changed' | 'too_many' | 'invalid' | 'address_unconfirmed' };
+  | { status: 'gone' | 'not_open' | 'changed' | 'too_many' | 'invalid' };
 /** needs_claim_reminder's answer; a claim carries the last_reminded_at it replaced, as text. */
 export type ReminderClaim =
   | { status: 'claimed'; previous: string | null }
@@ -106,12 +104,6 @@ export interface NeedsSendStore {
   loadList(listId: string): Promise<NeedsListRow | null>;
   /** needs_recipient: the name and address the list goes to, or null. */
   loadRecipient(listId: string): Promise<NeedsContactRow | null>;
-  /**
-   * needs_recipient_unconfirmed: the AI connector set that address and the owner has not
-   * confirmed it. Asked first, for a clear refusal; the database asks again in every step
-   * that publishes, links or adds.
-   */
-  recipientUnconfirmed(listId: string): Promise<boolean>;
   countItems(listId: string): Promise<number>;
   /** needs_list_progress for one list. */
   progress(listId: string): Promise<ListProgress>;
@@ -119,8 +111,8 @@ export interface NeedsSendStore {
   recipientHasLogin(contactId: string, recipient: NeedsListRow['recipient']): Promise<boolean>;
   /**
    * needs_issue_start_link, for the contact and address the caller read: the new link's
-   * id, or why none was issued (the list now belongs to another contact, the address
-   * is no longer the contact's, or the owner has not confirmed it).
+   * id, or why none was issued (the list now belongs to another contact, or the
+   * address is no longer the contact's).
    */
   issueStartLink(input: {
     listId: string;
@@ -129,7 +121,7 @@ export interface NeedsSendStore {
     tokenHash: string;
     expiresAt: Date;
     actorId: string | null;
-  }): Promise<{ id: string } | { refused: 'contact_changed' | 'address_changed' | 'address_unconfirmed' }>;
+  }): Promise<{ id: string } | { refused: 'contact_changed' | 'address_changed' }>;
   /** expire_start_link, for a link minted for a message that then never went. */
   expireStartLink(linkId: string): Promise<void>;
   /** needs_supersede_start_links: the list's other pending links stop working. */
@@ -175,8 +167,6 @@ const NO_EMAIL: Record<NeedsListRow['recipient'], string> = {
   spouse: 'This contact has no email address for a spouse or partner.',
 };
 
-const UNCONFIRMED = 'An AI assistant or a lead form set the address this goes to. Open the contact, check the address and press Confirm address, then try again.';
-
 /** What the owner's Add items asks for. The items themselves are the database's to judge. */
 function addition(raw: unknown): { items: unknown[]; content_version: number } {
   const v = (typeof raw === 'object' && raw !== null ? raw : {}) as { items?: unknown; content_version?: unknown };
@@ -187,14 +177,14 @@ function addition(raw: unknown): { items: unknown[]; content_version: number } {
   return { items: v.items, content_version: v.content_version as number };
 }
 
-/** Where the email points: the portal, or a fresh start link; else why there is none (the list or address moved, or is unconfirmed). */
+/** Where the email points: the portal, or a fresh start link; else why there is none (the list or address moved). */
 async function destination(
   store: NeedsSendStore,
   siteUrl: string,
   list: NeedsListRow,
   email: string,
   actorId: string | null,
-): Promise<{ url: string; startLinkId: string | null } | { refused: 'changed' | 'address_unconfirmed' }> {
+): Promise<{ url: string; startLinkId: string | null } | { refused: 'changed' }> {
   if (await store.recipientHasLogin(list.contact_id, list.recipient)) {
     return { url: portalRequestUrl(siteUrl, list.id), startLinkId: null };
   }
@@ -208,7 +198,7 @@ async function destination(
     expiresAt: startLinkExpiry(now),
     actorId,
   });
-  if ('refused' in issued) return { refused: issued.refused === 'address_unconfirmed' ? 'address_unconfirmed' : 'changed' };
+  if ('refused' in issued) return { refused: 'changed' };
   return { url: startLinkUrl(siteUrl, token), startLinkId: issued.id };
 }
 
@@ -248,7 +238,6 @@ export type RemindResult =
   | { status: 'nothing_open' }
   | { status: 'not_sent' }
   | { status: 'no_email' }
-  | { status: 'address_unconfirmed' }
   | { status: 'in_progress' }
   | { status: 'changed' }
   | { status: 'email_failed' };
@@ -275,8 +264,6 @@ export async function remindList(
   const email = contact?.email?.trim().toLowerCase() ?? '';
   if (!email || !isValidEmail(email)) return { status: 'no_email' };
   if (reviewed && reviewed.email.trim().toLowerCase() !== email) return { status: 'changed' };
-  // Before the claim, so a reminder that may not go never touches the count or the stamp.
-  if (await store.recipientUnconfirmed(list.id)) return { status: 'address_unconfirmed' };
   if (reviewed?.recheck && !(await reviewed.recheck())) return { status: 'changed' };
 
   // Claim this reminder's number before minting or sending anything.
@@ -307,7 +294,7 @@ export async function remindList(
     if (recipient !== 'ok') {
       await expireQuietly(store, startLinkId, log);
       await giveBack();
-      return { status: recipient === 'address_unconfirmed' ? recipient : 'changed' };
+      return { status: 'changed' };
     }
     const org = await store.loadOrg();
     const { subject, content } = requestReminderEmail({
@@ -340,7 +327,7 @@ export async function remindList(
 
 export type SendListResult =
   | { status: 'sent'; email: boolean | null; itemCount: number; startLink: boolean }
-  | { status: 'no_items' | 'no_email' | 'address_unconfirmed' | 'changed' | 'already_sent' | 'gone' | 'not_draft' };
+  | { status: 'no_items' | 'no_email' | 'changed' | 'already_sent' | 'gone' | 'not_draft' };
 
 /**
  * Publish one draft and email its contact. Shared by the owner's send and the AI
@@ -367,7 +354,6 @@ export async function sendList(
   const email = contact?.email?.trim().toLowerCase() ?? '';
   if (!email || !isValidEmail(email)) return { status: 'no_email' };
   if (reviewed && reviewed.email.trim().toLowerCase() !== email) return { status: 'changed' };
-  if (await store.recipientUnconfirmed(list.id)) return { status: 'address_unconfirmed' };
 
   const target = await destination(store, siteUrl, list, email, actorId);
   if ('refused' in target) return { status: target.refused };
@@ -376,7 +362,7 @@ export async function sendList(
   if (outcome !== 'sent') {
     // Nothing was published by this call, so its link is never emailed: retire it.
     await expireQuietly(store, startLinkId, log);
-    if (outcome === 'already_sent' || outcome === 'gone' || outcome === 'not_draft' || outcome === 'address_unconfirmed') return { status: outcome };
+    if (outcome === 'already_sent' || outcome === 'gone' || outcome === 'not_draft') return { status: outcome };
     // changed, contact_changed, address_changed, or a refusal this code does not know yet.
     return { status: 'changed' };
   }
@@ -423,7 +409,6 @@ export async function addItemsToList<Refused extends string = never>(
   const email = contact?.email?.trim().toLowerCase() ?? '';
   if (!email || !isValidEmail(email)) return { status: 'no_email' };
   if (reviewed.email !== undefined && reviewed.email.trim().toLowerCase() !== email) return { status: 'changed' };
-  if (await store.recipientUnconfirmed(list.id)) return { status: 'address_unconfirmed' };
 
   const outcome = await add({ contactId: list.contact_id, email, version: reviewed.version });
   if (outcome.status !== 'added') return { status: outcome.status } as AddItemsResult<Refused>;
@@ -490,7 +475,6 @@ export function createSendNeedsListHandler(deps: SendNeedsDeps): (req: Request) 
         if (result.status === 'not_sent') refuse(409, 'Only a sent request can be reminded.', 'not_sent');
         if (result.status === 'nothing_open') refuse(409, 'Every item is already answered.', 'nothing_open');
         if (result.status === 'no_email') refuse(400, NO_EMAIL[list.recipient], 'no_email');
-        if (result.status === 'address_unconfirmed') refuse(409, UNCONFIRMED, 'address_unconfirmed');
         if (result.status === 'in_progress') refuse(409, 'A reminder for this request is already being sent.', 'reminder_in_progress');
         if (result.status === 'changed') refuse(409, 'The contact changed while reminding. Refresh, then try again.', 'changed');
         if (result.status === 'email_failed') refuse(502, 'The reminder could not be sent. Try again.', 'email_failed');
@@ -508,7 +492,6 @@ export function createSendNeedsListHandler(deps: SendNeedsDeps): (req: Request) 
         if (result.status === 'gone') refuse(404, 'This request no longer exists.', 'not_found');
         if (result.status === 'not_open') refuse(409, 'Items can be added only to a request that was sent and is not closed.', 'not_open');
         if (result.status === 'no_email') refuse(400, NO_EMAIL[list.recipient], 'no_email');
-        if (result.status === 'address_unconfirmed') refuse(409, UNCONFIRMED, 'address_unconfirmed');
         if (result.status === 'too_many') refuse(400, 'That is too many items. Add 40 at most at a time, and 200 to one request.', 'too_many');
         if (result.status === 'invalid') refuse(400, 'One of the items could not be added. Check its label, category and tag.', 'invalid_items');
         if (result.status !== 'added') refuse(409, 'The request changed meanwhile, so nothing was added. Refresh, then try again.', 'changed');
@@ -526,7 +509,6 @@ export function createSendNeedsListHandler(deps: SendNeedsDeps): (req: Request) 
       if (sent.status === 'already_sent') refuse(409, 'This request was already sent.', 'already_sent');
       if (sent.status === 'no_items') refuse(400, 'Add at least one item before sending.', 'no_items');
       if (sent.status === 'no_email') refuse(400, NO_EMAIL[list.recipient], 'no_email');
-      if (sent.status === 'address_unconfirmed') refuse(409, UNCONFIRMED, 'address_unconfirmed');
       if (sent.status === 'changed') refuse(409, 'The request changed while sending. Review it, then send again.', 'changed');
       if (sent.status === 'gone') refuse(404, 'This request no longer exists.', 'not_found');
       if (sent.status !== 'sent') refuse(409, 'This request can no longer be sent.', 'not_draft');

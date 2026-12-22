@@ -36,7 +36,6 @@ function store(sent: string[], status: () => SendResult): NeedsSendStore {
   return {
     loadList: async (id) => (await q<never>(`SELECT id, contact_id, title, intro_message, status, content_version, reminder_count, recipient FROM public.needs_lists WHERE id = $1`, [id]))[0] ?? null,
     loadRecipient: async (id) => (await q<never>(`SELECT first_name, email FROM public.needs_recipient($1)`, [id]))[0] ?? null,
-    recipientUnconfirmed: async (id) => (await q<{ r: boolean }>(`SELECT public.needs_recipient_unconfirmed($1) AS r`, [id]))[0].r,
     countItems: async (id) => (await q<{ n: number }>(`SELECT count(*)::int AS n FROM public.needs_items WHERE list_id = $1`, [id]))[0].n,
     progress: async (id) => (await q<never>(`SELECT actionable, fulfilled, required_open FROM public.needs_list_progress(ARRAY[$1]::uuid[])`, [id]))[0],
     recipientHasLogin: async (c, r) => (await q<{ r: boolean }>(`SELECT public.needs_recipient_has_login($1, $2) AS r`, [c, r]))[0].r,
@@ -131,7 +130,7 @@ describe('needs-reminder-dispatcher', () => {
     await sentList(active, { daysAgo: 30 });
     const sent: string[] = [];
     expect(await run(deps(sent))).toEqual({
-      status: 200, body: { sent: 0, due: 0, failures: 0, skipped_zero_remaining: 0, skipped_in_progress: 0, skipped_address_unconfirmed: 0, enabled: false },
+      status: 200, body: { sent: 0, due: 0, failures: 0, skipped_zero_remaining: 0, skipped_in_progress: 0, enabled: false },
     });
     expect(sent).toEqual([]);
   });
@@ -147,7 +146,7 @@ describe('needs-reminder-dispatcher', () => {
     const sent: string[] = [];
     const { status, body } = await run(deps(sent));
     expect(status).toBe(200);
-    expect(body).toEqual({ sent: 1, due: 3, failures: 0, skipped_zero_remaining: 1, skipped_in_progress: 0, skipped_address_unconfirmed: 0, enabled: true });
+    expect(body).toEqual({ sent: 1, due: 3, failures: 0, skipped_zero_remaining: 1, skipped_in_progress: 0, enabled: true });
     expect(sent).toEqual(['ada@example.com']);
     expect((await q<{ n: number }>(`SELECT reminder_count AS n FROM public.needs_lists WHERE id = $1`, [due]))[0].n).toBe(1);
     // The next run waits for the interval again.
@@ -171,27 +170,6 @@ describe('needs-reminder-dispatcher', () => {
     expect(sent).toEqual(['ada@example.com']);
   });
 
-  it('skips a contact whose address the assistant set, without touching the reminder, and still sends the others', async () => {
-    await setSettings({ enabled: true, interval_days: 7, max_reminders: 3 });
-    const marked = await seedContact(db, { first_name: 'Hedy', email: 'hedy@example.com' });
-    await seedPortalAccount(db, marked, { email: 'hedy@example.com' });
-    await db.query(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [marked]);
-    const held = await sentList(marked, { daysAgo: 9 });
-    await sentList(active, { daysAgo: 8 });
-    const sent: string[] = [];
-    let claims = 0;
-    const d = deps(sent);
-    const claim = d.store.claimReminder;
-    d.store.claimReminder = async (id, count) => {
-      if (id === held) claims++;
-      return claim(id, count);
-    };
-    expect((await run(d)).body).toMatchObject({ sent: 1, due: 2, failures: 0, skipped_address_unconfirmed: 1 });
-    expect(sent).toEqual(['ada@example.com']);
-    expect(claims).toBe(0);
-    expect(await q(`SELECT reminder_count, last_reminded_at FROM public.needs_lists WHERE id = $1`, [held])).toEqual([{ reminder_count: 0, last_reminded_at: null }]);
-  });
-
   it('counts a failed email as a failure and does not advance the count', async () => {
     await setSettings({ enabled: true });
     const id = await sentList(active, { daysAgo: 8 });
@@ -203,7 +181,7 @@ describe('needs-reminder-dispatcher', () => {
   it('nothing to do is a success with zero counts', async () => {
     await setSettings({ enabled: true });
     expect(await run(deps([]))).toEqual({
-      status: 200, body: { sent: 0, due: 0, failures: 0, skipped_zero_remaining: 0, skipped_in_progress: 0, skipped_address_unconfirmed: 0, enabled: true },
+      status: 200, body: { sent: 0, due: 0, failures: 0, skipped_zero_remaining: 0, skipped_in_progress: 0, enabled: true },
     });
   });
 
@@ -255,31 +233,5 @@ describe('a request to the spouse', () => {
     await seedPortalAccount(db, couple, { email: 'both-g@example.test' });
     expect((await run(deps(sent))).body).toMatchObject({ due: 1, sent: 1 });
     expect(sent).toEqual(['both-g@example.test']);
-  });
-
-  it('at an address the AI connector set is skipped, uncounted, until confirmed; the others still go', async () => {
-    await setSettings({ enabled: true, interval_days: 7, max_reminders: 3 });
-    const couple = await seedContact(db, { first_name: 'Ada', email: 'mark-a@example.test', spouse_first_name: 'Grace', spouse_email: 'mark-g@example.test' });
-    await seedPortalAccount(db, couple, { email: 'mark-g@example.test' });
-    const other = await seedContact(db, { first_name: 'Lin', email: 'mark-l@example.test' });
-    await seedPortalAccount(db, other, { email: 'mark-l@example.test' });
-    const held = await sentList(couple, { daysAgo: 8 });
-    await sentList(other, { daysAgo: 8 });
-    await db.query(`UPDATE public.needs_lists SET recipient = 'spouse' WHERE id = $1`, [held]);
-    await db.query(`UPDATE public.contacts SET spouse_email_unconfirmed_since = now() WHERE id = $1`, [couple]);
-    const sent: string[] = [];
-    expect((await run(deps(sent))).body).toMatchObject({ due: 2, sent: 1, failures: 0, skipped_address_unconfirmed: 1 });
-    expect(sent).toEqual(['mark-l@example.test']);
-    const row = async () => (await db.query(`SELECT reminder_count, last_reminded_at FROM public.needs_lists WHERE id = $1`, [held])).rows[0];
-    expect(await row()).toEqual({ reminder_count: 0, last_reminded_at: null });
-    // The next run finds only this one, and says the same; confirmed, it goes.
-    expect((await run(deps(sent))).body).toMatchObject({ due: 1, sent: 0, failures: 0, skipped_address_unconfirmed: 1 });
-    await db.transaction(async (tx) => {
-      await tx.exec('ALTER TABLE public.contacts DISABLE TRIGGER trg_contacts_keep_spouse_email_mark');
-      await tx.query(`UPDATE public.contacts SET spouse_email_unconfirmed_since = NULL WHERE id = $1`, [couple]);
-      await tx.exec('ALTER TABLE public.contacts ENABLE TRIGGER trg_contacts_keep_spouse_email_mark');
-    });
-    expect((await run(deps(sent))).body).toMatchObject({ due: 1, sent: 1, skipped_address_unconfirmed: 0 });
-    expect(sent).toEqual(['mark-l@example.test', 'mark-g@example.test']);
   });
 });

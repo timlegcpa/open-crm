@@ -38,7 +38,7 @@ export const CONSENT_VERSION = 4;
  */
 export const CAN = [
   'Search and read whole contact records: their businesses, quotes, notes, email addresses and portal accounts',
-  'Add contacts and businesses, and update any contact detail; an email address it sets gets nothing until you confirm that address',
+  'Add contacts and businesses, and update any contact detail, email addresses included',
   'Delete a contact and their record when you confirm, at most 10 in 24 hours; stored files stay',
   'Move a contact to another pipeline stage',
   'Log call notes, correct a note, and delete a note you confirm',

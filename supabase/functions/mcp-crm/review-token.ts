@@ -65,8 +65,7 @@ export interface ReviewList {
   created_at: string;
   sent_at: string | null;
   content_version: number;
-  /** `unconfirmed`: a spouse address the connector set, which the owner has not confirmed. Not bound: the send checks it live. */
-  recipient: Omit<ReviewRecipient, 'id'> & { unconfirmed?: boolean };
+  recipient: Omit<ReviewRecipient, 'id'>;
   items: ReviewItem[];
 }
 

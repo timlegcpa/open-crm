@@ -69,22 +69,6 @@ describe('esign-resend-invite', () => {
     expect(events.map((e) => e.event_type)).toEqual(['invite_resent']);
   });
 
-  it('sends no new link to an address the owner has not vouched for, and the old link stands', async () => {
-    const contactId = await seedContact(w, { email: 'planted-later@example.com' });
-    const { envelopeId, signers } = await seedSentEnvelope(w, { signers: [{ email: 'planted-later@example.com', contactId, role: 'primary' }] });
-    await w.q(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [contactId]);
-    const before = w.emails.length;
-    const res = await resend({ envelope_id: envelopeId, signer_id: signers[0].id });
-    expect([res.status, (await res.json()).code]).toEqual([409, 'address_unconfirmed']);
-    expect(w.emails.length).toBe(before);
-    const [s] = await w.q<{ token_hash: string }>(`SELECT token_hash FROM public.esign_envelope_signers WHERE id = $1`, [signers[0].id]);
-    expect(s.token_hash).toBe(await sha256Hex(signers[0].token));
-    // Nor once that contact is gone.
-    const orphan = await seedSentEnvelope(w, { signers: [{ email: 'planted-later@example.com', contactId: null }] });
-    expect((await resend({ envelope_id: orphan.envelopeId, signer_id: orphan.signers[0].id })).status).toBe(409);
-    expect(w.emails.length).toBe(before);
-  });
-
   it('never shortens a link that already lives longer', async () => {
     const { envelopeId, signers } = await seedSentEnvelope(w, { signers: [{ email: 'ada@example.com' }] });
     await w.q(`UPDATE public.esign_envelope_signers SET token_expires_at = '2031-01-01T00:00:00Z' WHERE id = $1`, [signers[0].id]);

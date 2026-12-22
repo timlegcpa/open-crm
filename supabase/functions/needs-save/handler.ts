@@ -117,8 +117,6 @@ export interface NeedsSaveDeps {
   claimUploadNotice(listId: string): Promise<string | null>;
   releaseUploadNotice(listId: string, stamp: string): Promise<void>;
   loadContact(contactId: string): Promise<NeedsContactNames | null>;
-  /** needs_recipient_unconfirmed: no email goes to an address the AI connector set until the owner confirms it. */
-  recipientUnconfirmed(listId: string): Promise<boolean>;
   ownerEmail(): Promise<string | null>;
   loadOrg(): Promise<OrgIdentity>;
   sendEmail(message: { to: string; subject: string; content: EmailContent; fromName: string; idempotencyKey: string }): Promise<SendResult>;
@@ -213,7 +211,7 @@ export function createNeedsSaveHandler(deps: NeedsSaveDeps): (req: Request) => P
     const spouse = list.recipient === 'spouse';
     const clientTo = (spouse ? contact?.spouse_email : contact?.email)?.trim().toLowerCase();
     const clientName = clientFirstName(spouse ? { first_name: contact?.spouse_first_name } : contact);
-    if (clientTo && isValidEmail(clientTo) && !(await deps.recipientUnconfirmed(listId))) {
+    if (clientTo && isValidEmail(clientTo)) {
       const { subject, content } = requestSubmittedClientEmail({ org, clientName, title: list.title });
       const r = await deps.sendEmail({ to: clientTo, subject, content, fromName: org.senderName, idempotencyKey: `needs-submitted-client:${submit}` });
       if (r.status === 'failed') log.warn('client submit receipt not sent');

@@ -59,7 +59,6 @@ function pgliteStore(sent: Sent[], status: () => SendResult = () => ({ status: '
       const [row] = await q<never>(`SELECT first_name, email FROM public.needs_recipient($1)`, [id]);
       return row ?? null;
     },
-    recipientUnconfirmed: async (id) => (await q<{ r: boolean }>(`SELECT public.needs_recipient_unconfirmed($1) AS r`, [id]))[0].r,
     async countItems(id) {
       return (await q<{ n: number }>(`SELECT count(*)::int AS n FROM public.needs_items WHERE list_id = $1`, [id]))[0].n;
     },
@@ -84,7 +83,7 @@ function pgliteStore(sent: Sent[], status: () => SendResult = () => ({ status: '
           [listId, contactId, email, tokenHash, expiresAt.toISOString(), actorId]))[0];
       } catch (err) {
         const message = (err as Error).message;
-        if (message === 'contact_changed' || message === 'address_changed' || message === 'address_unconfirmed') return { refused: message };
+        if (message === 'contact_changed' || message === 'address_changed') return { refused: message };
         throw err;
       }
     },
@@ -312,38 +311,6 @@ describe('send-needs-list: send', () => {
       const minted = await links(id);
       expect(minted.map((r) => r.status)).toEqual(contactId === noAccount ? ['expired'] : []);
     }
-  });
-
-  it('an address the assistant set gets nothing, account or not, and the owner is told to confirm it', async () => {
-    for (const contactId of [withAccount, noAccount]) {
-      const sent: Sent[] = [];
-      const id = await draft(contactId);
-      const other = await draft(contactId);
-      await call(deps([]), { list_id: other });
-      const before = await links(other);
-      await db.query(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [contactId]);
-      for (const body of [{ list_id: id }, { list_id: other, remind: true }]) {
-        const res = await call(deps(sent), body);
-        const answer = await res.json();
-        expect([res.status, answer.code]).toEqual([409, 'address_unconfirmed']);
-        expect(answer.error).toContain('Confirm address');
-      }
-      expect((await listRow(id)).status).toBe('draft');
-      expect((await listRow(other)).reminder_count).toBe(0);
-      expect(await links(id)).toEqual([]);
-      expect(await links(other)).toEqual(before);
-      expect(sent).toEqual([]);
-    }
-  });
-
-  it('the real store names an unconfirmed address as a refusal, never as a failure', async () => {
-    const id = await draft(noAccount);
-    const store = createNeedsSendStore({ server: serviceClient(db) as never, org: { load: async () => ORG }, outbound: {} as never });
-    const issue = () => store.issueStartLink({
-      listId: id, contactId: noAccount, email: `grace-${n}@example.com`, tokenHash: 'cd'.repeat(32), expiresAt: new Date(Date.now() + 60_000), actorId: null,
-    });
-    await db.query(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [noAccount]);
-    expect(await issue()).toEqual({ refused: 'address_unconfirmed' });
   });
 
   it('refuses a list already sent, an empty draft, a contact without an address, a missing list', async () => {
@@ -702,42 +669,5 @@ describe('send-needs-list: adding items', () => {
     const id = await out(withAccount);
     const res = await add(deps([], { addItems: throwInternal }), id);
     expect(res.status).toBe(500);
-  });
-});
-
-describe('send-needs-list: a spouse address the AI connector set', () => {
-  const marked = async (status = 'draft') => {
-    const contact = await seedContact(db, { first_name: 'Ada', email: `main-${n}@example.test`, spouse_first_name: 'Grace', spouse_email: `spouse-${n}@example.test` });
-    await seedPortalAccount(db, contact, { email: `main-${n}@example.test` });
-    const id = await draft(contact);
-    await db.query(`UPDATE public.needs_lists SET recipient = 'spouse' WHERE id = $1`, [id]);
-    if (status !== 'draft') await db.query(`UPDATE public.needs_lists SET status = $2, sent_at = now() WHERE id = $1`, [id, status]);
-    await db.query(`UPDATE public.contacts SET spouse_email_unconfirmed_since = now() WHERE id = $1`, [contact]);
-    return { id, contact };
-  };
-  const add = { items: [{ kind: 'todo', label: 'More' }], content_version: 0 };
-
-  it('refuses to send, remind or add until the owner confirms it: no email, no link, no count', async () => {
-    const sent: Sent[] = [];
-    for (const [status, extra] of [['draft', {}], ['sent', { remind: true }], ['sent', { add }]] as const) {
-      const { id } = await marked(status);
-      const body = 'add' in extra ? { add: { ...add, content_version: (await q<{ v: number }>(`SELECT content_version AS v FROM public.needs_lists WHERE id = $1`, [id]))[0].v } } : extra;
-      const res = await call(deps(sent), { list_id: id, ...body });
-      expect([status, res.status, await res.json()]).toEqual([status, 409, expect.objectContaining({ code: 'address_unconfirmed', error: expect.stringContaining('Confirm address') })]);
-      expect([(await listRow(id)).status, (await listRow(id)).reminder_count ?? 0, await links(id)]).toEqual([status, 0, []]);
-      expect((await q<{ n: number }>(`SELECT count(*)::int AS n FROM public.needs_items WHERE list_id = $1`, [id]))[0].n).toBe(2);
-    }
-    expect(sent).toEqual([]);
-  });
-
-  it('marked between the check and the link or the publish, still sends nothing', async () => {
-    const sent: Sent[] = [];
-    const { id } = await marked();
-    const res = await call(deps(sent, { recipientUnconfirmed: async () => false }), { list_id: id });
-    expect([res.status, (await res.json()).code]).toEqual([409, 'address_unconfirmed']);
-    // Someone who can already sign in needs no link; the publish itself refuses.
-    const again = await call(deps(sent, { recipientUnconfirmed: async () => false, recipientHasLogin: async () => true }), { list_id: id });
-    expect([again.status, (await again.json()).code]).toEqual([409, 'address_unconfirmed']);
-    expect([(await listRow(id)).status, await links(id), sent]).toEqual(['draft', [], []]);
   });
 });

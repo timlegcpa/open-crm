@@ -199,8 +199,7 @@ portal account yet.
   schedule queues a `needs:reminder_dispatch` job once a day at 14:00 UTC, which the job
   runner hands to `needs-reminder-dispatcher`. Only clients with a portal account are
   reminded this way; Remind now on a request works for anyone. A request's reminders can be
-  paused on the request itself. A contact whose address an AI assistant set, and you have not
-  confirmed, is skipped (`skipped_address_unconfirmed` in the job's result).
+  paused on the request itself.
 - A scheduled reminder that runs while someone is sending a Remind for the same request is
   skipped (counted as `skipped_in_progress` in the job's result), not sent twice: the manual
   reminder counts as that reminder, and the next scheduled one waits a full interval from it.
@@ -269,7 +268,7 @@ conversation before they act; every call is recorded in the audit log.
 | --- | --- |
 | `search_contacts`, `get_contact` | Find a contact by name, email, phone or business (archived contacts are left out) and read the whole record: spouse, mailing address, source, tier, every address and the portal accounts. |
 | `create_contact` | A new contact from an email or a phone number, with an optional stage and lead source. |
-| `update_contact` | Any detail but the email: names, phone, business name, the spouse's details, mailing address, source and tier. A spouse address it sets gets no request until you confirm it on the contact. |
+| `update_contact` | Any detail but the email: names, phone, business name, the spouse's details, mailing address, source and tier. |
 | `correct_contact_email` | Fixes an address, refusing any contact with a portal account. Go-ahead. |
 | `set_contact_status` | Moves a contact along the pipeline, only from the stage it read. |
 | `add_business`, `log_call_note` | A business on the contact; a note appended to it. |
@@ -313,16 +312,13 @@ the owner's change, on the contact's record.
 You get an emailed copy of everything the assistant sends a client. A send whose answer was lost
 is reported as unknown and is never repeated.
 
-The go-ahead is something the assistant reports, and it reads text your clients write, so where
-things may go is held by the server:
+The go-ahead is something the assistant reports; the server cannot check it. The assistant can change
+the email address of a contact with no portal account and then send that contact a request, whose link
+sets up a sign-in to the contact's portal. It also reads text your clients write, and such text can try
+to steer it, so look at address changes in the audit log now and then.
 
-- An email address the assistant set on a contact or their spouse, or that came in through lead
-  intake, is marked until you press **Confirm address** on the contact, or change it there. Until
-  then the assistant cannot email it, no request, scheduled reminder, envelope or portal
-  invitation goes to it, and a start link to it does not work. This covers what you send yourself,
-  apart from a group email.
-- It can fax only numbers you have faxed yourself or added under **Numbers your assistant may
-  fax** on the Faxes page.
+It can fax only numbers you have faxed yourself or added under **Numbers your assistant may fax** on
+the Faxes page.
 
 ### Fax
 

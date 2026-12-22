@@ -92,7 +92,6 @@ function deps(sent: Sent[], over: Partial<NeedsSaveDeps> = {}, status: () => Sen
     async releaseUploadNotice(id, stamp) {
       await q(`SELECT public.needs_release_upload_notice($1, $2)`, [id, stamp]);
     },
-    recipientUnconfirmed: async (id) => (await q<{ r: boolean }>(`SELECT public.needs_recipient_unconfirmed($1) AS r`, [id]))[0].r,
     async loadContact(id) {
       return (await q<never>(`SELECT first_name, last_name, business_name, email, spouse_first_name, spouse_email FROM public.contacts WHERE id = $1`, [id]))[0] ?? null;
     },
@@ -396,15 +395,6 @@ describe('needs-save: the submit emails', () => {
     const none: Sent[] = [];
     await save(deps(none), { action: 'submit', list_id: listId });
     expect(none.map((m) => m.to)).toEqual([OWNER_EMAIL]);
-  });
-
-  it('no receipt goes to a spouse address the AI connector set', async () => {
-    await ready();
-    await q(`UPDATE public.needs_lists SET recipient = 'spouse' WHERE id = $1`, [listId]);
-    await db.query(`UPDATE public.contacts SET spouse_email = 'stranger@example.com', spouse_email_unconfirmed_since = now() WHERE id = $1`, [CLIENT_CONTACT_ID]);
-    const sent: Sent[] = [];
-    await save(deps(sent), { action: 'submit', list_id: listId });
-    expect(sent.map((m) => m.to)).toEqual([OWNER_EMAIL]);
   });
 
   it('a request opened again and submitted again is announced again', async () => {
