@@ -39,7 +39,7 @@ function readHiddenLanes(): BoardStageKey[] {
  *
  * Deep links: `?contact=<id>` narrows the board to one contact's cards (and says whose it
  * is); `?new=work` opens Add work item once and is then stripped; /board/<id> opens that
- * card's history once it is on the board.
+ * card's panel once it is on the board.
  */
 export function BoardPage() {
   const { itemId } = useParams();
@@ -228,5 +228,5 @@ export function BoardPage() {
   );
 }
 
-/** One card: the board, with that card's history open (links.boardItem). */
+/** One card: the board, with that card's panel open (links.boardItem). */
 export const BoardItemPage = BoardPage;

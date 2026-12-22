@@ -12,7 +12,7 @@ import { cardContactName } from '../board';
 /**
  * Archived: the one place archived cards are listed. It is a dialog behind a page action,
  * not a strip on the board. Newest archive first; Restore puts a card back in the lane it
- * left (and restarts its 14-day clock if that lane is Done).
+ * left (and restarts its days there if that lane is Done).
  */
 export function ArchivedDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const queryClient = useQueryClient();

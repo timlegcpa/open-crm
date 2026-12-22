@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import path from 'node:path';
+import path, { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { BOARD_STAGE_KEYS, DEFAULT_WORK_ITEM_TYPE, type BoardStage, type HistoryEventRow, type WorkItem } from '../api';
 import {
@@ -41,6 +41,7 @@ import {
   workItemDue,
 } from '../board';
 import { cardMetaLabel } from '../components/BoardCard';
+import { AUTO_ARCHIVE_DAYS_RANGE, BOARD_SETTINGS_KEY, DEFAULT_AUTO_ARCHIVE_DAYS } from '../lib/settings';
 import { stageTone } from '../stageTone';
 
 const MIGRATION = readFileSync(path.resolve(__dirname, '../../../../supabase/migrations/0008_board.sql'), 'utf8');
@@ -100,8 +101,16 @@ describe('the code agrees with 0008_board.sql', () => {
   });
 
   it('the Done hint names the archive interval the server uses', () => {
-    const days = /interval '(\d+) days'/.exec(MIGRATION)?.[1];
-    expect(STAGE_HINTS.done).toBe(`Archives after ${days} days`);
+    const setting = readFileSync(resolve(process.cwd(), 'supabase/migrations/0023_board_issues.sql'), 'utf8');
+    const body = /CREATE FUNCTION public\.board_auto_archive_days\(\)[\s\S]*?\$\$;/.exec(setting)?.[0] ?? '';
+    // The same key, default and bounds on both sides; boardIssues.test.ts runs the SQL one.
+    expect(body).toContain(`s.key = '${BOARD_SETTINGS_KEY}'`);
+    expect(body).toContain(`    ${DEFAULT_AUTO_ARCHIVE_DAYS});`);
+    expect(body).toContain(`, ${AUTO_ARCHIVE_DAYS_RANGE.min}), ${AUTO_ARCHIVE_DAYS_RANGE.max})::integer`);
+    expect(boardColumns(stageRows(), 14).find((c) => c.stage === 'done')?.hint).toBe('Archives after 14 days');
+    expect(boardColumns(stageRows(), 1).find((c) => c.stage === 'done')?.hint).toBe('Archives after 1 day');
+    // Not read yet, or not readable: no number is claimed.
+    expect(boardColumns(stageRows()).find((c) => c.stage === 'done')?.hint).toBe('Archives by itself');
   });
 
   it('the history kinds the board reads are the event types the CHECK admits', () => {
@@ -125,9 +134,9 @@ describe('the code agrees with 0008_board.sql', () => {
 
 describe('boardColumns', () => {
   it('orders the lanes by the owner’s order, with their labels and hints', () => {
-    const cols = boardColumns(stageRows([{ key: 'done', sort_order: 5, label: 'Finished', colour: '#22aa77' }]));
+    const cols = boardColumns(stageRows([{ key: 'done', sort_order: 5, label: 'Finished', colour: '#22aa77' }]), 30);
     expect(cols.map((c) => [c.stage, c.title, c.hint, c.colour])).toEqual([
-      ['done', 'Finished', 'Archives after 14 days', '#22aa77'],
+      ['done', 'Finished', 'Archives after 30 days', '#22aa77'],
       ['todo', 'To do', 'Not started', null],
       ['waiting', 'Waiting', 'Waiting on someone else', null],
       ['doing', 'In progress', 'Being worked on', null],

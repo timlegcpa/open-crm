@@ -25,17 +25,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Label } from '@/components/ui/label';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { toast } from '@/components/ui/sonner';
-import { Textarea } from '@/components/ui/textarea';
 import { getErrorMessage } from '@/lib/errors';
 import { todayISODate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import {
-  addWorkItemNote,
   archiveWorkItem,
   BOARD_STAGE_KEYS,
   boardKeys,
@@ -51,8 +46,6 @@ import {
   applyLaneOrders,
   bucketBoardCards,
   cardDescription,
-  draftAfterNoteSaved,
-  EVENT_NOTE_MAX,
   groupHistoryById,
   isBoardStage,
   isMoveRejected,
@@ -64,12 +57,12 @@ import {
   stageFromOverId,
   type BoardHistoryEvent,
   type LaneSort,
-  type NoteDraft,
 } from '../board';
-import { useBoardHistory, useBoardStages, useWorkItemTypes } from '../hooks';
+import { useBoardHistory, useBoardIssues, useBoardStages, useWorkItemTypes } from '../hooks';
+import { groupIssuesByCard, issueProgress } from '../lib/issues';
 import { BoardCard, BoardCardFace, CARD_SURFACE, cardBorderColor } from './BoardCard';
 import { BoardColumn } from './BoardColumn';
-import { BoardHistoryPanel } from './BoardHistoryList';
+import { CardPanel } from './CardPanel';
 import { HiddenLanes } from './HiddenLanes';
 import { MoveReasonDialog } from './MoveReasonDialog';
 
@@ -105,13 +98,14 @@ export function Board({
   onHideLane: (stage: BoardStageKey) => void;
   onShowLane: (stage: BoardStageKey) => void;
   onAddToLane: (stage: BoardStageKey) => void;
-  /** A card whose history opens once it is on the board (a deep link to one card). */
+  /** A card whose panel opens once it is on the board (a deep link to one card). */
   openItemId?: string | null;
 }) {
   const queryClient = useQueryClient();
   const { rows: stages, columns: boardCols } = useBoardStages();
   const { rows: types } = useWorkItemTypes();
   const historyQuery = useBoardHistory();
+  const issuesQuery = useBoardIssues();
   const today = todayISODate();
 
   // A lane's new order is drawn the moment it is dropped, not after the refetch, or the
@@ -131,26 +125,35 @@ export function Board({
     return { cardsById: byId, cardStageById: stageById };
   }, [columns]);
   const historyById = useMemo(() => groupHistoryById(historyQuery.data ?? []), [historyQuery.data]);
+  const issuesByCard = useMemo(() => groupIssuesByCard(issuesQuery.data ?? []), [issuesQuery.data]);
+  const progressOf = (id: string) => issueProgress(issuesByCard.get(id) ?? []);
   const eventsOf = (id: string): BoardHistoryEvent[] => historyById.get(id) ?? [];
 
   const [activeId, setActiveId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
   const [pending, setPending] = useState<PendingMove | null>(null);
-  const [historyForId, setHistoryForId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
   const [deleteFor, setDeleteFor] = useState<WorkItem | null>(null);
-  const historyFor = historyForId ? cardsById.get(historyForId) ?? null : null;
+  // From the whole board, not what the toolbar leaves: the panel stays open beside the
+  // board, and typing in the search must not close the card being worked.
+  const openCard = openId ? laneItems.find((i) => i.id === openId) ?? null : null;
+  const openedFrom = useRef<HTMLElement | null>(null);
+  const openPanel = (id: string) => {
+    openedFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setOpenId(id);
+  };
 
-  // A deep link to one card opens its history once, the first time it is on the board.
+  // A deep link to one card opens its panel once, the first time it is on the board.
   const openedLink = useRef<string | null>(null);
   useEffect(() => {
     if (!openItemId || openedLink.current === openItemId || !cardsById.has(openItemId)) return;
     openedLink.current = openItemId;
-    setHistoryForId(openItemId);
+    setOpenId(openItemId);
   }, [openItemId, cardsById]);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
-    // Space, not the Enter/Space default: Enter opens a card's history, and a sensor
+    // Space, not the Enter/Space default: Enter opens a card's panel, and a sensor
     // sharing that key is how the card's own handler came to be overridden.
     useSensor(KeyboardSensor, {
       coordinateGetter: sortableKeyboardCoordinates,
@@ -257,7 +260,7 @@ export function Board({
   const archiveMutation = useMutation({
     mutationFn: (item: WorkItem) => archiveWorkItem(item.id),
     onSuccess: () => {
-      setHistoryForId(null);
+      setOpenId(null);
       toast('Archived. Open Archived to bring it back.');
     },
     onError: (err) => toast.error('Could not archive this card.', { description: getErrorMessage(err, 'Please try again.') }),
@@ -268,24 +271,11 @@ export function Board({
     mutationFn: (item: WorkItem) => deleteWorkItem(item.id),
     onSuccess: () => {
       setDeleteFor(null);
-      setHistoryForId(null);
+      setOpenId(null);
       toast('Work item deleted.');
     },
     onError: (err) => toast.error('Could not delete this card.', { description: getErrorMessage(err, 'Please try again.') }),
     onSettled: () => settleBoard(),
-  });
-
-  // The note composer in the history dialog: a note lands in the timeline without a move.
-  // It writes only history, so only the history read refetches.
-  const [noteDraft, setNoteDraft] = useState<NoteDraft>({ itemId: null, text: '' });
-  useEffect(() => {
-    setNoteDraft({ itemId: historyForId, text: '' });
-  }, [historyForId]);
-  const noteMutation = useMutation({
-    mutationFn: (args: { id: string; note: string }) => addWorkItemNote(args.id, args.note),
-    onSuccess: (_data, saved) => setNoteDraft((draft) => draftAfterNoteSaved(draft, saved)),
-    onError: (err) => toast.error('Could not add the note.', { description: getErrorMessage(err, 'Please try again.') }),
-    onSettled: () => queryClient.invalidateQueries({ queryKey: boardKeys.events() }),
   });
 
   const requestMove = (item: WorkItem, to: BoardStageKey, dropOn?: string) => {
@@ -365,7 +355,6 @@ export function Board({
   // cards making room, a move by the lane lighting up.
   const overStage = overId ? stageFromOverId(overId, cardStageById) : null;
   const incomingStage = activeCard && overStage && overStage !== activeCard.stage ? overStage : null;
-  const canAddNote = noteDraft.text.trim() !== '' && !noteMutation.isPending;
   const counts = { todo: columns.todo.length, waiting: columns.waiting.length, doing: columns.doing.length, done: columns.done.length };
   const pendingLabel = pending ? boardCols.find((c) => c.stage === pending.to)?.title ?? pending.to : '';
 
@@ -417,11 +406,12 @@ export function Board({
                     <BoardCard
                       item={item}
                       events={eventsOf(item.id)}
+                      progress={progressOf(item.id)}
                       stages={stages}
                       columns={boardCols}
                       types={types}
                       today={today}
-                      onOpenHistory={() => setHistoryForId(item.id)}
+                      onOpen={() => openPanel(item.id)}
                       onMove={(to) => requestMove(item, to)}
                       onChange={(patch) => changeMutation.mutateAsync({ id: item.id, patch }).catch(NOOP)}
                       onArchive={() => archiveMutation.mutateAsync(item).catch(NOOP)}
@@ -440,7 +430,7 @@ export function Board({
         {activeCard ? (
           // The one card in the hand: it keeps its lane's outline, and the shadow lifts it.
           <div className={cn('w-[13rem] rotate-2 cursor-grabbing shadow-md', CARD_SURFACE)} style={{ borderColor: cardBorderColor(activeCard, stages) }}>
-            <BoardCardFace item={activeCard} events={eventsOf(activeCard.id)} types={types} today={today} />
+            <BoardCardFace item={activeCard} events={eventsOf(activeCard.id)} progress={progressOf(activeCard.id)} types={types} today={today} />
           </div>
         ) : null}
       </DragOverlay>
@@ -476,63 +466,27 @@ export function Board({
         }}
       />
 
-      <Dialog
-        open={historyFor !== null}
-        onOpenChange={(open) => {
-          if (!open) setHistoryForId(null);
+      <CardPanel
+        item={openCard}
+        stages={stages}
+        types={types}
+        today={today}
+        events={openCard ? eventsOf(openCard.id) : []}
+        historyStatus={historyQuery.status}
+        onRetryHistory={() => void historyQuery.refetch()}
+        issues={openCard ? issuesByCard.get(openCard.id) ?? [] : []}
+        issuesStatus={issuesQuery.status}
+        onRetryIssues={() => void issuesQuery.refetch()}
+        onChange={(patch) => {
+          if (openCard) changeMutation.mutateAsync({ id: openCard.id, patch }).catch(NOOP);
         }}
-      >
-        <DialogContent className="flex max-h-[90vh] flex-col">
-          <DialogHeader>
-            <DialogTitle className="pr-6 [overflow-wrap:anywhere]">{historyFor ? cardDescription(historyFor) : 'History'}</DialogTitle>
-            <DialogDescription>Notes and moves, newest first.</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-1.5">
-            <Label htmlFor="board-note">Add a note</Label>
-            <Textarea
-              id="board-note"
-              maxLength={EVENT_NOTE_MAX}
-              value={noteDraft.text}
-              onChange={(e) => setNoteDraft({ itemId: historyForId, text: e.target.value })}
-              rows={3}
-              placeholder="What changed?"
-            />
-            <div className="flex justify-end">
-              <Button
-                type="button"
-                size="sm"
-                disabled={!canAddNote}
-                onClick={() => {
-                  if (historyFor) noteMutation.mutateAsync({ id: historyFor.id, note: noteDraft.text.trim() }).catch(NOOP);
-                }}
-              >
-                {noteMutation.isPending ? 'Saving...' : 'Add note'}
-              </Button>
-            </div>
-          </div>
-          <ScrollArea fitWidth className="min-h-0 [&>[data-radix-scroll-area-viewport]]:max-h-[45vh]">
-            <BoardHistoryPanel
-              status={historyQuery.status}
-              events={historyFor ? eventsOf(historyFor.id) : []}
-              rows={stages}
-              onRetry={() => void historyQuery.refetch()}
-            />
-          </ScrollArea>
-          <div className="flex justify-end gap-2 border-t border-border pt-3">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={archiveMutation.isPending}
-              onClick={() => {
-                if (historyFor) archiveMutation.mutateAsync(historyFor).catch(NOOP);
-              }}
-            >
-              {archiveMutation.isPending ? 'Archiving...' : 'Archive'}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+        onArchive={() => {
+          if (openCard) archiveMutation.mutateAsync(openCard).catch(NOOP);
+        }}
+        archiving={archiveMutation.isPending}
+        onClose={() => setOpenId(null)}
+        returnFocusTo={() => openedFrom.current}
+      />
 
       <AlertDialog
         open={deleteFor !== null}

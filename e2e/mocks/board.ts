@@ -32,6 +32,7 @@ export const boardTables: Record<string, Row[]> = {
     card({ id: '00000000-0000-4000-8000-000000000804', contact_id: null, title: 'Update price sheet', work_item_type: 'paperwork', stage: 'doing', priority: 'low', contact: null }),
   ],
   work_item_events: [],
+  work_item_issues: [],
 };
 
 export const boardRpc: Record<string, RpcHandler> = {
