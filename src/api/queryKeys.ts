@@ -10,6 +10,7 @@ export const queryKeys = {
   },
   contactEmails: {
     forContact: (contactId: string) => ['contact-emails', contactId] as const,
+    unconfirmedSpouse: (contactId: string) => ['contact-emails', contactId, 'unconfirmed-spouse'] as const,
   },
   contactNotes: {
     forContact: (contactId: string) => ['contact-notes', contactId] as const,

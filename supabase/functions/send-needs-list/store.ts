@@ -28,6 +28,13 @@ export function createNeedsSendStore(deps: {
       return ((data as NeedsContactRow[] | null) ?? [])[0] ?? null;
     },
 
+    async recipientUnconfirmed(listId) {
+      const { data, error } = await server.rpc('needs_recipient_unconfirmed', { p_list_id: listId });
+      if (error) throw error;
+      // Anything but a plain no is a yes: never send on an answer that could not be read.
+      return data !== false;
+    },
+
     async countItems(listId) {
       const { count, error } = await server.from('needs_items').select('id', { count: 'exact', head: true }).eq('list_id', listId);
       if (error) throw error;
@@ -57,7 +64,7 @@ export function createNeedsSendStore(deps: {
         p_actor: actorId,
       });
       if (error) {
-        if (error.message === 'contact_changed' || error.message === 'address_changed') return { refused: error.message };
+        if (error.message === 'contact_changed' || error.message === 'address_changed' || error.message === 'address_unconfirmed') return { refused: error.message };
         throw error;
       }
       return { id: data as string };

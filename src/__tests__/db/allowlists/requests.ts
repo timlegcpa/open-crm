@@ -1,8 +1,8 @@
 import type { DomainAllowlist } from './types';
 
 /**
- * 0005_requests. A signed-in session calls two functions here: the owner's builder save and
- * the owner's delete, each refusing anyone but the owner first. The owner's other writes
+ * 0005_requests. A signed-in session calls three functions here: the owner's builder save,
+ * the owner's delete and their confirmation of a spouse address (0019), each refusing anyone but the owner first. The owner's other writes
  * (close, pause, accept) go through RLS, and
  * every client write goes through the needs-save edge function, which calls these as the
  * server. The other draft functions are the server's (the AI connector reaches them through it).
@@ -14,15 +14,18 @@ export const allowlist: DomainAllowlist = {
   authenticatedCallable: [
     'needs_owner_save_draft(uuid,uuid,integer,text,text,boolean,jsonb,text)',
     'needs_owner_delete_list(uuid)',
+    'confirm_contact_spouse_email(uuid,text)',
   ],
   definerWriteExempt: {
     'needs_owner_save_draft(uuid,uuid,integer,text,text,boolean,jsonb,text)': OWNER_ONLY,
     'needs_owner_delete_list(uuid)': OWNER_ONLY,
+    'confirm_contact_spouse_email(uuid,text)': OWNER_ONLY,
   },
   serverRpcs: [
     'needs_list_progress(uuid[])',
     'needs_recipient(uuid)',
     'needs_recipient_has_login(uuid,text)',
+    'needs_recipient_unconfirmed(uuid)',
     'needs_add_items(uuid,uuid,text,integer,jsonb)',
     'needs_replace_draft(uuid,text,jsonb,text,uuid,boolean)',
     'needs_delete_draft(uuid,uuid,integer,uuid,inet,text)',

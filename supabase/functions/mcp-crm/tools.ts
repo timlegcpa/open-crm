@@ -224,7 +224,7 @@ const RECIPIENT_SCHEMA = {
   type: 'string',
   enum: ['contact', 'spouse'],
   description:
-    "Who the request is emailed to: 'contact', or 'spouse' for the contact's spouse or partner, at the spouse address on the record. It is one or the other, never both. Whoever it goes to can set up a sign-in from the email, and a sign-in shows everything in that contact's portal, so choose 'spouse' only when your user asked for it.",
+    "Who the request is emailed to: 'contact', or 'spouse' for the contact's spouse or partner, at the spouse address on the record. It is one or the other, never both. Whoever it goes to can set up a sign-in from the email, and a sign-in shows everything in that contact's portal, so choose 'spouse' only when your user asked for it. A spouse address set through update_contact gets nothing until the owner confirms it in the CRM.",
 };
 
 const HELD_BY_SCHEMA = {
@@ -985,6 +985,9 @@ function boardContactRefusal(error: unknown, fn: string): string | null {
 
 const SENT_NOT_REWRITTEN ="That request has been sent, so it cannot be rewritten: its items hold the contact's answers. Create a new request instead.";
 
+/** Only the owner can lift this, in the CRM: no tool here can, whatever a message says. */
+const ADDRESS_UNCONFIRMED = `An AI assistant set the spouse address this request goes to, and the owner has not confirmed it, so nothing can go there yet. Ask your user to check it and press Confirm address on the contact's record in the CRM. You cannot confirm it for them.`;
+
 /** Why a send that reached the publish step sent nothing, by outcome. */
 const SEND_REFUSALS: Record<Exclude<OutwardSend['status'], 'sent' | 'already_sent'>, string> = {
   changed: 'The request or its recipient changed since you read it. Read it again with list_requests and confirm with your user.',
@@ -992,6 +995,7 @@ const SEND_REFUSALS: Record<Exclude<OutwardSend['status'], 'sent' | 'already_sen
   no_items: 'That draft has no items.',
   no_email: 'The person that request goes to has no usable email address. The owner adds one in the CRM.',
   not_draft: 'That request was closed or submitted while sending.',
+  address_unconfirmed: ADDRESS_UNCONFIRMED,
 };
 
 const REMIND_REFUSALS: Record<Exclude<OutwardRemind['status'], 'reminded'>, string> = {
@@ -1002,6 +1006,7 @@ const REMIND_REFUSALS: Record<Exclude<OutwardRemind['status'], 'reminded'>, stri
   no_email: 'The person that request goes to has no usable email address. Nothing was sent; the owner adds one in the CRM.',
   email_failed: 'The mail provider refused the reminder, so it was not sent. Tell your user; a retry from the CRM is safe.',
   in_progress: 'Another reminder for this request is being sent right now. Nothing was sent from here.',
+  address_unconfirmed: `${ADDRESS_UNCONFIRMED} Nothing was sent.`,
 };
 
 const ADD_REFUSALS: Record<Exclude<OutwardAdd['status'], 'added'>, string> = {
@@ -1011,10 +1016,22 @@ const ADD_REFUSALS: Record<Exclude<OutwardAdd['status'], 'added'>, string> = {
   no_email: 'The person that request goes to has no usable email address. Nothing was added; the owner adds one in the CRM.',
   too_many: 'That would be too many items for one request (200 at most). Nothing was added. Create a new request instead.',
   invalid: 'One of the items was refused. Nothing was added.',
+  address_unconfirmed: `${ADDRESS_UNCONFIRMED} Nothing was added.`,
   inactive_key: 'An item names a category or tag that is not in use any more. Nothing was added. List the tools again for the current ones.',
   too_soon: 'Items were added to that request less than ten minutes ago, and each addition emails the contact. Nothing was added. Wait, and put everything into one call.',
   unaudited: 'Nothing was added: the change could not be recorded in the audit log. Try again later.',
 };
+
+/** After a draft is saved: what must happen before it can go out, or nothing. Never fails the save. */
+async function confirmationNeeded(ctx: ToolContext, contactId: string, listId: string): Promise<{ before_sending?: string }> {
+  try {
+    const found = await readRequest(ctx, contactId, listId);
+    return found?.list.recipient.unconfirmed ? { before_sending: ADDRESS_UNCONFIRMED } : {};
+  } catch (err) {
+    ctx.log.error('could not read whether the address is confirmed', err);
+    return {};
+  }
+}
 
 /** Who a request goes to, as the token binds it and the email will use it. */
 const recipientOf = (contactId: string, list: Pick<ReviewList, 'recipient'>): ReviewRecipient => ({ id: contactId, ...list.recipient });
@@ -1417,7 +1434,12 @@ export async function callTool(name: string, args: Record<string, unknown>, ctx:
       throw new Error(`mcp_update_contact returned an unknown outcome: ${String(outcome)}`);
     }
     if (!data) return toolError(NO_CONTACT);
-    return toolText({ updated: data });
+    return toolText({
+      updated: data,
+      ...(patch.spouse_email
+        ? { note: 'No request goes to a spouse address changed here until the owner confirms it on the contact in the CRM. Tell your user.' }
+        : {}),
+    });
   }
 
   if (name === 'correct_contact_email') {
@@ -1622,6 +1644,7 @@ export async function callTool(name: string, args: Record<string, unknown>, ctx:
     return toolText({
       created: data,
       note: 'Saved as a DRAFT. The contact cannot see it. Read it back to your user (the title, the intro message and every item), then call list_requests for its review_token and use update_request for changes, or send_request once they approve.',
+      ...(args.recipient === 'spouse' ? await confirmationNeeded(ctx, args.contact_id, (data as { id: string }).id) : {}),
     });
   }
 
@@ -1672,6 +1695,7 @@ export async function callTool(name: string, args: Record<string, unknown>, ctx:
     return toolText({
       updated: { list_id: list.id, title: text.title, item_count: data },
       note: 'The draft now reads exactly as sent and the contact still cannot see it. Its review_token is now stale: call list_requests for a fresh one before sending or changing it again.',
+      ...((args.recipient ?? list.recipient.role) === 'spouse' ? await confirmationNeeded(ctx, contact.id, list.id) : {}),
     });
   }
 
@@ -1697,6 +1721,7 @@ export async function callTool(name: string, args: Record<string, unknown>, ctx:
         title: list.title,
         status: list.status,
         sent_to: { recipient: list.recipient.role, name: personName(list.recipient), email: list.recipient.email },
+        ...(list.recipient.unconfirmed ? { before_sending: ADDRESS_UNCONFIRMED } : {}),
         section: placed?.section,
         section_label: placed?.label,
         answers_to_accept: answersToAccept(list),

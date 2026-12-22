@@ -160,7 +160,7 @@ describe('a request to the spouse', () => {
     const contact = await couple();
     const id = await request(contact, 'draft', 'spouse');
     expect(await recipient(id)).toEqual({ contact_id: contact, recipient: 'spouse', first_name: 'Grace', last_name: 'Example', email: SPOUSE });
-    expect((await call('mcp_request_snapshot', contact, id, 1)).lists[0].recipient).toEqual({ role: 'spouse', first_name: 'Grace', last_name: 'Example', email: SPOUSE });
+    expect((await call('mcp_request_snapshot', contact, id, 1)).lists[0].recipient).toEqual({ role: 'spouse', first_name: 'Grace', last_name: 'Example', email: SPOUSE, unconfirmed: false });
     await db.query(`UPDATE public.contacts SET spouse_email = NULL WHERE id = $1`, [contact]);
     expect((await recipient(id)).email).toBeNull();
     expect(await call('needs_recipient_current', id, contact, MAIN)).toBe('address_changed');
@@ -267,5 +267,144 @@ describe('the connector read behind the download page', () => {
     const draft = await request(contact);
     expect((await call('mcp_request_package', draft, contact, ...AUDIT)).status).toBe('draft');
     expect((await db.query(`SELECT 1 FROM public.audit_logs WHERE action = 'mcp_download_request_package'`)).rows).toHaveLength(1);
+  });
+});
+
+// The assistant reads text that clients wrote, and could be talked into putting a stranger's
+// address on a contact as the spouse's. A request there would carry a link into the whole
+// portal, so nothing goes to an address the connector set until the owner confirms it.
+describe('a spouse address the connector set', () => {
+  const NEW = 'stranger@example.test';
+  const put = (contact: string, patch: Json) => call('mcp_update_contact', contact, JSON.stringify(patch), ...AUDIT);
+  const marked = async (contact: string) =>
+    (await one<{ m: boolean }>(`SELECT spouse_email_unconfirmed_since IS NOT NULL AS m FROM public.contacts WHERE id = $1`, [contact])).m;
+  const confirm = (contact: string, email: string) =>
+    db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ sub: OWNER_ID, role: 'authenticated' })]);
+      await tx.exec('SET LOCAL ROLE authenticated');
+      return (await tx.query<{ r: boolean }>(`SELECT public.confirm_contact_spouse_email($1, $2) AS r`, [contact, email])).rows[0].r;
+    });
+  const asOwnerNow = (sql: string, params: unknown[]) =>
+    db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ sub: OWNER_ID, role: 'authenticated' })]);
+      await tx.exec('SET LOCAL ROLE authenticated');
+      await tx.query(sql, params);
+    });
+  const issue = (id: string, contact: string, email: string) =>
+    call('needs_issue_start_link', id, contact, email, randomUUID().replace(/-/g, '').repeat(2), new Date(Date.now() + 86_400_000).toISOString(), OWNER_ID);
+  const links = async (id: string) => (await db.query(`SELECT 1 FROM public.pending_signup_requests WHERE needs_list_id = $1`, [id])).rows.length;
+
+  it('is marked when set or changed, not when the same address is said again, and starts unmarked otherwise', async () => {
+    const contact = await couple();
+    expect(await marked(contact)).toBe(false);
+    await put(contact, { spouse_email: ` ${SPOUSE.toUpperCase()}`, phone: '555-0100' });
+    expect(await marked(contact)).toBe(false);
+    await put(contact, { spouse_email: NEW });
+    expect(await marked(contact)).toBe(true);
+    const single = await seedContact(db, { first_name: 'One', email: 'one@example.test' });
+    await put(single, { spouse_first_name: 'Two' });
+    expect(await marked(single)).toBe(false);
+    await put(single, { spouse_email: NEW });
+    expect(await marked(single)).toBe(true);
+  });
+
+  it('stays marked whatever the connector or the server writes after: the old address back, a blank, a direct clear', async () => {
+    const contact = await couple();
+    await put(contact, { spouse_email: NEW });
+    await put(contact, { spouse_email: SPOUSE });
+    expect(await marked(contact)).toBe(true);
+    await put(contact, { spouse_email: '' });
+    await put(contact, { spouse_email: SPOUSE });
+    expect(await marked(contact)).toBe(true);
+    await server(`UPDATE public.contacts SET spouse_email_unconfirmed_since = NULL WHERE id = $1 RETURNING 1 AS r`, [contact]);
+    await server(`UPDATE public.contacts SET spouse_email = 'other@example.test' WHERE id = $1 RETURNING 1 AS r`, [contact]);
+    expect(await marked(contact)).toBe(true);
+  });
+
+  it('is cleared by the owner confirming the address on their screen, or changing it, either way they do that', async () => {
+    const contact = await couple();
+    await put(contact, { spouse_email: NEW });
+    expect(await confirm(contact, SPOUSE)).toBe(false);
+    expect(await marked(contact)).toBe(true);
+    expect(await confirm(contact, NEW)).toBe(true);
+    expect(await marked(contact)).toBe(false);
+    expect(await confirm(contact, NEW)).toBe(false);
+    expect((await db.query(`SELECT 1 FROM public.audit_logs WHERE action = 'contact_spouse_email_confirmed' AND details ->> 'contact_id' = $1`, [contact])).rows).toHaveLength(1);
+
+    await put(contact, { spouse_email: SPOUSE });
+    await asOwnerNow(`UPDATE public.contacts SET spouse_phone = '555-0101', spouse_email = spouse_email WHERE id = $1`, [contact]);
+    expect(await marked(contact)).toBe(true);
+    // The address list is where the owner edits it; its mirror runs in the owner's session.
+    await asOwnerNow(`UPDATE public.contact_emails SET email = 'right@example.test' WHERE contact_id = $1 AND kind = 'spouse' AND is_default`, [contact]);
+    expect(await marked(contact)).toBe(false);
+    expect((await one(`SELECT spouse_email FROM public.contacts WHERE id = $1`, [contact])).spouse_email).toBe('right@example.test');
+  });
+
+  it('a portal client can neither see nor clear the mark, and nobody writes it by hand', async () => {
+    const contact = await couple();
+    const client = user(await account(contact, MAIN));
+    await put(contact, { spouse_email: NEW });
+    expect(await as(db, client, `SELECT spouse_email_unconfirmed_since FROM public.contacts`)).toEqual([]);
+    const [own] = await as<Json>(db, client, `SELECT * FROM public.get_my_contact()`);
+    expect(Object.keys(own)).not.toContain('spouse_email_unconfirmed_since');
+    await expectDenied(as(db, client, `SELECT public.confirm_contact_spouse_email($1, $2)`, [contact, NEW]));
+    await expectDenied(as(db, client, `SELECT public.needs_recipient_unconfirmed($1)`, [randomUUID()]));
+    for (const who of [client, asOwner]) {
+      await expectDenied(as(db, who, `UPDATE public.contacts SET spouse_email_unconfirmed_since = NULL WHERE id = $1`, [contact]));
+    }
+    expect(JSON.stringify(await call('mcp_get_contact', contact, ...AUDIT))).not.toContain('unconfirmed');
+    expect(await marked(contact)).toBe(true);
+  });
+
+  it('every connector function that can write a spouse address sets the mark', async () => {
+    const { rows } = await db.query(
+      `SELECT p.proname AS fn, p.prosrc ~ 'spouse_email_unconfirmed_since' AS marks FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND p.proname LIKE 'mcp\\_%'
+          AND (p.prosrc ~* 'INSERT\\s+INTO\\s+public\\.contacts\\s*\\([^)]*spouse_email' OR p.prosrc ~* 'spouse_email\\s*=\\s*CASE'
+               OR p.prosrc ~* 'SET\\s+spouse_email' OR p.prosrc ~* '(INTO|UPDATE)\\s+public\\.contact_emails')
+        ORDER BY 1`);
+    expect(rows).toEqual([{ fn: 'mcp_update_contact', marks: true }]);
+  });
+
+  it('gets no request and no start link, also when the contact already signs in; confirmed, it gets both', async () => {
+    const contact = await couple();
+    await account(contact, MAIN);
+    await put(contact, { spouse_email: NEW });
+    const id = await request(contact, 'draft', 'spouse');
+    const { content_version } = await list(id);
+    expect(await call('needs_recipient_unconfirmed', id)).toBe(true);
+    await expect(issue(id, contact, NEW)).rejects.toThrow('address_unconfirmed');
+    expect(await call('needs_send_list', id, content_version, contact, NEW)).toBe('address_unconfirmed');
+    expect([(await list(id)).status, await links(id)]).toEqual(['draft', 0]);
+    // The contact's own request is not held up by it.
+    const own = await request(contact);
+    expect(await call('needs_recipient_unconfirmed', own)).toBe(false);
+    expect(await call('needs_send_list', own, (await list(own)).content_version, contact, MAIN)).toBe('sent');
+
+    await confirm(contact, NEW);
+    await issue(id, contact, NEW);
+    expect(await call('needs_send_list', id, content_version, contact, NEW)).toBe('sent');
+    expect(await links(id)).toBe(1);
+    // Items are added to it only while the address stands confirmed: that emails them too.
+    await db.query(`UPDATE public.contacts SET spouse_email_unconfirmed_since = now() WHERE id = $1`, [contact]);
+    expect(await add(id, contact, content_version, undefined, NEW)).toEqual({ status: 'address_unconfirmed' });
+    expect(await items(id)).toHaveLength(2);
+  });
+
+  it('a link already issued opens nothing once the address is marked, and opens again once confirmed', async () => {
+    const contact = await couple();
+    await account(contact, MAIN);
+    const id = await request(contact, 'sent', 'spouse');
+    const link = await issue(id, contact, SPOUSE);
+    const claim = randomUUID();
+    const visitor = randomUUID();
+    await db.query(`INSERT INTO auth.users (id, email) VALUES ($1, 'visitor@example.test')`, [visitor]);
+    expect(await call('claim_start_link', link, claim)).toBe(true);
+    await db.query(`UPDATE public.contacts SET spouse_email_unconfirmed_since = now() WHERE id = $1`, [contact]);
+    expect(await call('start_link_access_revoked', contact, SPOUSE, id)).toBe(true);
+    expect(await call('link_start_link', link, visitor, claim)).toBeNull();
+    expect((await db.query(`SELECT 1 FROM public.client_portal_accounts WHERE user_id = $1`, [visitor])).rows).toEqual([]);
+    expect(await confirm(contact, SPOUSE)).toBe(true);
+    expect(await call('link_start_link', link, visitor, claim)).not.toBeNull();
   });
 });

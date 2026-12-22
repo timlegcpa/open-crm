@@ -12,7 +12,7 @@
 -- needs_client_set_answer, _needs_bump_version_self, needs_lists_guard_status,
 -- needs_recipient_current, needs_issue_start_link, start_link_access_revoked,
 -- _needs_expire_start_links and needs_owner_save_draft (0005), mcp_create_request and
--- mcp_update_request (0007), mcp_request_snapshot (0015).
+-- mcp_update_request (0007), mcp_request_snapshot (0015), mcp_update_contact (0017).
 --
 -- What a later change must keep:
 --   * An answer to a bank item exists only as ciphertext: the item cannot be stored
@@ -21,6 +21,8 @@
 --     an item a client may have answered.
 --   * A request to a spouse goes to the spouse's address or to nobody. There is no
 --     fallback to the contact's: the owner chose who reads it.
+--   * Nothing goes to a spouse address the connector set until the owner has confirmed it
+--     in the CRM: no request, no reminder, no start link, and no link already out opens.
 --   * Portal access is per contact, not per request: whoever a start link signs in sees
 --     the contact's whole portal. Choosing a spouse is choosing that, and the screens and
 --     the connector say so.
@@ -211,6 +213,158 @@ AS $$
            END)
 $$;
 
+-- ---------------------------------------------------------------------------
+-- 4b. A spouse address the connector set
+-- ---------------------------------------------------------------------------
+
+-- The assistant reads text that clients wrote, and its go-ahead is a flag the assistant
+-- itself sets. So hostile text could have it put a stranger's address on a contact as the
+-- spouse's, send a request there, and so mail out a link into the contact's whole portal.
+-- This mark breaks that chain in the database: while it is set, no request or start link
+-- goes to the address, and only the owner, signed in to the CRM, clears it: by confirming
+-- the address, or by changing it.
+--
+-- mcp_update_contact is the one connector function that writes a spouse address
+-- (mcp_create_contact takes none, and none writes the contact_emails list); it is
+-- redefined here from 0017 with that one change. A NEW one must set the mark too.
+ALTER TABLE public.contacts ADD COLUMN spouse_email_unconfirmed_since timestamptz;
+
+COMMENT ON COLUMN public.contacts.spouse_email_unconfirmed_since IS
+  'When an AI assistant last set this contact''s spouse address; null once the owner confirmed or changed it. While set, no request or start link goes there.';
+
+-- The owner changing the address clears the mark, whichever way they do it: the address
+-- list's sync runs in the same session. Any other session (the connector and every server
+-- function) keeps it, whatever it writes.
+CREATE FUNCTION public.contacts_keep_spouse_email_mark()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF public.is_owner() THEN
+    IF lower(btrim(COALESCE(NEW.spouse_email, ''))) IS DISTINCT FROM lower(btrim(COALESCE(OLD.spouse_email, ''))) THEN
+      NEW.spouse_email_unconfirmed_since := NULL;
+    END IF;
+  ELSIF NEW.spouse_email_unconfirmed_since IS NULL THEN
+    NEW.spouse_email_unconfirmed_since := OLD.spouse_email_unconfirmed_since;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_contacts_keep_spouse_email_mark
+  BEFORE UPDATE OF spouse_email, spouse_email_unconfirmed_since ON public.contacts
+  FOR EACH ROW EXECUTE FUNCTION public.contacts_keep_spouse_email_mark();
+
+-- The owner's Confirm address. It names the address on their screen, so one the assistant
+-- changed meanwhile is not confirmed unseen. True when it cleared the mark.
+CREATE FUNCTION public.confirm_contact_spouse_email(p_contact_id uuid, p_email text)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF NOT public.is_owner() THEN
+    RAISE EXCEPTION 'owner required' USING ERRCODE = '42501';
+  END IF;
+  UPDATE public.contacts SET spouse_email_unconfirmed_since = NULL
+   WHERE id = p_contact_id AND spouse_email_unconfirmed_since IS NOT NULL AND spouse_email = p_email;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+  PERFORM public.mcp_audit_row(auth.uid(), 'contact_spouse_email_confirmed',
+    jsonb_build_object('source', 'crm', 'contact_id', p_contact_id), NULL, NULL);
+  RETURN true;
+END;
+$$;
+
+-- Whether the address a list goes to waits on the owner's confirmation. The one place that
+-- says so: the send, the reminder, items added, a new start link and an old one all ask it.
+CREATE FUNCTION public.needs_recipient_unconfirmed(p_list_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SET search_path = ''
+AS $$
+  SELECT COALESCE((
+    SELECT CASE l.recipient WHEN 'spouse' THEN c.spouse_email_unconfirmed_since IS NOT NULL ELSE false END
+      FROM public.needs_lists l JOIN public.contacts c ON c.id = l.contact_id
+     WHERE l.id = p_list_id), false)
+$$;
+
+-- As in 0017; a new spouse address is marked.
+CREATE OR REPLACE FUNCTION public.mcp_update_contact(p_contact_id uuid, p_patch jsonb, p_actor uuid, p_ip text, p_user_agent text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_spouse text;
+  v_row record;
+BEGIN
+  SELECT c.spouse_email INTO v_spouse
+    FROM public.contacts c
+   WHERE c.id = p_contact_id
+     FOR UPDATE;
+  IF NOT FOUND THEN
+    PERFORM public.mcp_audit_row(p_actor, 'mcp_update_contact',
+      jsonb_build_object('contact_id', p_contact_id, 'outcome', 'not_found'), p_ip, p_user_agent);
+    RETURN NULL;
+  END IF;
+
+  IF p_patch ? 'source' AND NOT EXISTS (
+    SELECT 1 FROM public.lead_sources t
+     WHERE t.key = p_patch ->> 'source' AND t.is_active AND t.key NOT IN ('lead_intake', 'esign')) THEN
+    PERFORM public.mcp_audit_row(p_actor, 'mcp_update_contact',
+      jsonb_build_object('contact_id', p_contact_id, 'outcome', 'inactive_source'), p_ip, p_user_agent);
+    RETURN jsonb_build_object('outcome', 'inactive_source');
+  END IF;
+
+  IF p_patch ? 'spouse_email' AND v_spouse IS NOT NULL AND EXISTS (
+    SELECT 1 FROM public.client_portal_accounts a
+     WHERE a.contact_id = p_contact_id AND lower(a.invited_email) = lower(btrim(v_spouse))) THEN
+    PERFORM public.mcp_audit_row(p_actor, 'mcp_update_contact',
+      jsonb_build_object('contact_id', p_contact_id, 'outcome', 'spouse_address_signs_in'), p_ip, p_user_agent);
+    RETURN jsonb_build_object('outcome', 'spouse_address_signs_in');
+  END IF;
+
+  UPDATE public.contacts SET
+    first_name        = CASE WHEN p_patch ? 'first_name' THEN COALESCE(p_patch ->> 'first_name', '') ELSE first_name END,
+    last_name         = CASE WHEN p_patch ? 'last_name' THEN COALESCE(p_patch ->> 'last_name', '') ELSE last_name END,
+    phone             = CASE WHEN p_patch ? 'phone' THEN NULLIF(p_patch ->> 'phone', '') ELSE phone END,
+    business_name     = CASE WHEN p_patch ? 'business_name' THEN NULLIF(p_patch ->> 'business_name', '') ELSE business_name END,
+    spouse_first_name = CASE WHEN p_patch ? 'spouse_first_name' THEN NULLIF(p_patch ->> 'spouse_first_name', '') ELSE spouse_first_name END,
+    spouse_last_name  = CASE WHEN p_patch ? 'spouse_last_name' THEN NULLIF(p_patch ->> 'spouse_last_name', '') ELSE spouse_last_name END,
+    spouse_email      = CASE WHEN p_patch ? 'spouse_email' THEN NULLIF(p_patch ->> 'spouse_email', '') ELSE spouse_email END,
+    spouse_email_unconfirmed_since = CASE
+      WHEN btrim(COALESCE(p_patch ->> 'spouse_email', '')) <> ''
+       AND lower(btrim(p_patch ->> 'spouse_email')) IS DISTINCT FROM lower(btrim(COALESCE(v_spouse, '')))
+      THEN now() ELSE spouse_email_unconfirmed_since END,
+    spouse_phone      = CASE WHEN p_patch ? 'spouse_phone' THEN NULLIF(p_patch ->> 'spouse_phone', '') ELSE spouse_phone END,
+    mailing_street    = CASE WHEN p_patch ? 'mailing_street' THEN NULLIF(p_patch ->> 'mailing_street', '') ELSE mailing_street END,
+    mailing_city      = CASE WHEN p_patch ? 'mailing_city' THEN NULLIF(p_patch ->> 'mailing_city', '') ELSE mailing_city END,
+    mailing_state     = CASE WHEN p_patch ? 'mailing_state' THEN NULLIF(p_patch ->> 'mailing_state', '') ELSE mailing_state END,
+    mailing_zip       = CASE WHEN p_patch ? 'mailing_zip' THEN NULLIF(p_patch ->> 'mailing_zip', '') ELSE mailing_zip END,
+    source            = CASE WHEN p_patch ? 'source' THEN p_patch ->> 'source' ELSE source END,
+    tier              = CASE WHEN p_patch ? 'tier' THEN NULLIF(p_patch ->> 'tier', '') ELSE tier END
+  WHERE id = p_contact_id
+  RETURNING id, first_name, last_name, email, phone, business_name, status, spouse_first_name, spouse_last_name,
+            spouse_email, spouse_phone, mailing_street, mailing_city, mailing_state, mailing_zip, source, tier
+  INTO v_row;
+
+  PERFORM public.mcp_audit_row(
+    p_actor, 'mcp_update_contact',
+    jsonb_build_object('contact_id', p_contact_id,
+      'fields', (SELECT COALESCE(jsonb_agg(k ORDER BY k), '[]'::jsonb) FROM jsonb_object_keys(p_patch) AS k),
+      'outcome', 'updated'),
+    p_ip, p_user_agent);
+
+  RETURN to_jsonb(v_row);
+END;
+$$;
+
 -- As in 0005; who it goes to is content, so a change makes an earlier review stale.
 CREATE OR REPLACE FUNCTION public._needs_bump_version_self()
 RETURNS trigger
@@ -294,6 +448,9 @@ BEGIN
                   WHERE lower(r.email) = lower(pg_catalog.btrim(p_email))) THEN
     RETURN 'address_changed';
   END IF;
+  IF public.needs_recipient_unconfirmed(p_list_id) THEN
+    RETURN 'address_unconfirmed';
+  END IF;
   RETURN 'ok';
 END;
 $$;
@@ -323,6 +480,9 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.needs_recipient(p_list_id) r WHERE lower(r.email) = v_email) THEN
     RAISE EXCEPTION 'address_changed';
   END IF;
+  IF public.needs_recipient_unconfirmed(p_list_id) THEN
+    RAISE EXCEPTION 'address_unconfirmed';
+  END IF;
   INSERT INTO public.pending_signup_requests (email, contact_id, needs_list_id, token_hash, expires_at, created_by)
   VALUES (v_email, p_contact_id, p_list_id, p_token_hash, p_expires_at, p_actor)
   RETURNING id INTO v_id;
@@ -331,7 +491,7 @@ END;
 $$;
 
 -- As in 0005, for the person the list goes to: the link must still be in an address of
--- that person's, and it stops working once that person can sign in.
+-- that person's, one the owner stands behind, and it stops working once that person can sign in.
 CREATE OR REPLACE FUNCTION public.start_link_access_revoked(p_contact_id uuid, p_email text, p_list_id uuid)
 RETURNS boolean
 LANGUAGE sql
@@ -339,6 +499,7 @@ STABLE
 SET search_path = ''
 AS $$
   SELECT p_contact_id IS NULL
+      OR public.needs_recipient_unconfirmed(p_list_id)
       OR (EXISTS (SELECT 1 FROM public.client_portal_accounts a
                    WHERE a.contact_id = p_contact_id AND a.status IN ('suspended', 'deactivated'))
           AND NOT EXISTS (SELECT 1 FROM public.client_portal_accounts a
@@ -570,7 +731,8 @@ BEGIN
                'id', l.id, 'status', l.status, 'title', l.title, 'intro_message', l.intro_message,
                'include_contact_confirm', l.include_contact_confirm, 'created_at', l.created_at,
                'sent_at', l.sent_at, 'content_version', l.content_version,
-               'recipient', (SELECT jsonb_build_object('role', r.recipient, 'first_name', r.first_name, 'last_name', r.last_name, 'email', r.email)
+               'recipient', (SELECT jsonb_build_object('role', r.recipient, 'first_name', r.first_name, 'last_name', r.last_name, 'email', r.email,
+                                                            'unconfirmed', public.needs_recipient_unconfirmed(l.id))
                                FROM public.needs_recipient(l.id) r),
                'items', COALESCE((
                  SELECT jsonb_agg(jsonb_build_object(
@@ -640,7 +802,7 @@ BEGIN
   END IF;
   v_recipient := public.needs_recipient_current(p_list_id, p_contact_id, p_email);
   IF v_recipient <> 'ok' THEN
-    RETURN jsonb_build_object('status', 'changed');
+    RETURN jsonb_build_object('status', CASE v_recipient WHEN 'address_unconfirmed' THEN v_recipient ELSE 'changed' END);
   END IF;
   SELECT count(*)::integer, COALESCE(min(i.sort_order), 0) INTO v_count, v_first
     FROM public.needs_items i WHERE i.list_id = p_list_id;
@@ -735,8 +897,11 @@ $$;
 -- ---------------------------------------------------------------------------
 
 REVOKE ALL ON FUNCTION
+  public.contacts_keep_spouse_email_mark(),
+  public.confirm_contact_spouse_email(uuid, text),
   public.needs_recipient(uuid),
   public.needs_recipient_has_login(uuid, text),
+  public.needs_recipient_unconfirmed(uuid),
   public.needs_add_items(uuid, uuid, text, integer, jsonb),
   public.mcp_add_request_items(uuid, uuid, text, integer, jsonb, uuid, text, text),
   public.mcp_request_package(uuid, uuid, uuid, text, text),
@@ -748,6 +913,7 @@ FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION
   public.needs_recipient(uuid),
   public.needs_recipient_has_login(uuid, text),
+  public.needs_recipient_unconfirmed(uuid),
   public.needs_add_items(uuid, uuid, text, integer, jsonb),
   public.mcp_add_request_items(uuid, uuid, text, integer, jsonb, uuid, text, text),
   public.mcp_request_package(uuid, uuid, uuid, text, text),
@@ -757,3 +923,5 @@ TO service_role;
 
 -- The owner's builder: the function refuses anyone else first.
 GRANT EXECUTE ON FUNCTION public.needs_owner_save_draft(uuid, uuid, integer, text, text, boolean, jsonb, text) TO authenticated;
+-- The owner's Confirm address, which refuses anyone else first.
+GRANT EXECUTE ON FUNCTION public.confirm_contact_spouse_email(uuid, text) TO authenticated;

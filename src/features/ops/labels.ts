@@ -41,6 +41,7 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   // Requests
   needs_list_sent: 'Request sent',
   needs_list_reminded: 'Request reminder sent',
+  contact_spouse_email_confirmed: 'Spouse address confirmed',
   needs_items_added: 'Items added to a request',
   needs_list_deleted: 'Request deleted',
   needs_list_files_deleted: "Deleted request's files removed",

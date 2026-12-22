@@ -20,11 +20,11 @@ import { addItemsToList, remindList, sendList, type AddItemsResult, type AddOutc
 
 export type OutwardSend =
   | { status: 'sent'; email: boolean | null }
-  | { status: 'already_sent' | 'changed' | 'gone' | 'no_items' | 'no_email' | 'not_draft' };
+  | { status: 'already_sent' | 'changed' | 'gone' | 'no_items' | 'no_email' | 'address_unconfirmed' | 'not_draft' };
 
 export type OutwardRemind =
   | { status: 'reminded'; email: 'sent' | 'unknown'; remaining: number }
-  | { status: 'not_sent' | 'nothing_open' | 'no_email' | 'email_failed' | 'changed' | 'in_progress' | 'gone' };
+  | { status: 'not_sent' | 'nothing_open' | 'no_email' | 'address_unconfirmed' | 'email_failed' | 'changed' | 'in_progress' | 'gone' };
 
 /** What only the connector's own database function answers, beside needs_add_items's. */
 export type AddRefusal = 'inactive_key' | 'too_soon' | 'unaudited';
@@ -34,7 +34,7 @@ export type OutwardAdd = AddItemsResult<AddRefusal>;
 export type OwnerCopy = 'sent' | 'failed' | 'unknown';
 
 /** The publish refusals this arm knows. Any other is reported as 'changed': nothing was sent. */
-const SEND_REFUSED = ['already_sent', 'changed', 'gone', 'no_items', 'no_email', 'not_draft'] as const;
+const SEND_REFUSED = ['already_sent', 'changed', 'gone', 'no_items', 'no_email', 'address_unconfirmed', 'not_draft'] as const;
 
 /** What the owner's copy says went out. */
 export interface Receipt {
