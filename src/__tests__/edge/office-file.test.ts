@@ -3,6 +3,7 @@
 // login chooses every byte, so each trick a zip or its type list allows is tried here.
 import { strToU8, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
+import { compoundFile } from './fixtures/office/compoundFile';
 import { officeFileRefused } from '../../../supabase/functions/_shared/office-file';
 import { verifyMagicBytes } from '../../../supabase/functions/_shared/magic-bytes';
 
@@ -15,7 +16,8 @@ const TYPES = strToU8(
   + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
   + '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>',
 );
-const pkg = (names: string[]) => zipSync(Object.fromEntries(names.map((n) => [n, n === '[Content_Types].xml' ? TYPES : xml])));
+const rels = (inner: string) => strToU8(`<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${inner}</Relationships>`);
+const pkg = (names: string[]) => zipSync(Object.fromEntries(names.map((n) => [n, n === '[Content_Types].xml' ? TYPES : n.endsWith('.rels') ? rels('') : xml])));
 const DOCX_PARTS = ['[Content_Types].xml', '_rels/.rels', 'word/document.xml'];
 const XLSX_PARTS = ['[Content_Types].xml', '_rels/.rels', 'xl/workbook.xml', 'xl/worksheets/sheet1.xml'];
 
@@ -117,7 +119,7 @@ describe('a .docx or .xlsx must be an Office package, not any zip', () => {
   });
 
   it('takes a comment on a file in the index, as real exports write, but not a second index hidden in one', async () => {
-    const parts = Object.fromEntries(DOCX_PARTS.map((n) => [n, n === '[Content_Types].xml' ? TYPES : xml]));
+    const parts = Object.fromEntries(DOCX_PARTS.map((n) => [n, n === '[Content_Types].xml' ? TYPES : n.endsWith('.rels') ? rels('') : xml]));
     const noted = zipSync({ ...parts, 'word/z.xml': [xml, { comment: 'x'.repeat(76) }] });
     expect(await officeFileRefused(DOCX, noted)).toBe(false);
     // The last comment runs right up to the end record: a zip64 record and its locator fit there,
@@ -144,7 +146,7 @@ describe('macros: only the .docm and .xlsm types may carry them, and an upload m
   );
   const office = (extra: string, parts: Record<string, Uint8Array> = {}, level: 0 | 6 = 6) => zipSync({
     '[Content_Types].xml': [types(extra), { level }],
-    '_rels/.rels': xml,
+    '_rels/.rels': rels(''),
     'xl/workbook.xml': xml,
     'xl/printerSettings/printerSettings1.bin': new Uint8Array([1, 2, 3]),
     ...parts,
@@ -252,5 +254,61 @@ describe('macros: only the .docm and .xlsm types may carry them, and an upload m
     expect(await officeFileRefused(XLSX, broken)).toBe(true);
     expect(await officeFileRefused(XLSX, new Uint8Array([0x50, 0x4B, 0x03, 0x04]))).toBe(true);
     expect(await officeFileRefused('application/pdf', office(MAIN, { 'xl/vbaProject.bin': xml }))).toBe(false);
+  });
+});
+
+describe('what a plain outer file can bring with it', () => {
+  const RELS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const docx = (parts: Record<string, Uint8Array> = {}) => zipSync({
+    '[Content_Types].xml': TYPES, '_rels/.rels': rels(''), 'word/document.xml': xml, ...parts,
+  });
+  const xlsx = (parts: Record<string, Uint8Array> = {}) => zipSync({
+    '[Content_Types].xml': TYPES, '_rels/.rels': rels(''), 'xl/workbook.xml': xml, ...parts,
+  });
+  const link = (type: string, target: string, mode = 'External') =>
+    ({ 'word/_rels/settings.xml.rels': rels(`<Relationship Id="rId1" Type="${type}" Target="${target}" TargetMode="${mode}"/>`) });
+  const no = async (file: Uint8Array) => expect(await officeFileRefused(DOCX, file)).toBe(true);
+  const yes = async (file: Uint8Array) => expect(await officeFileRefused(DOCX, file)).toBe(false);
+
+  it('takes a chart\'s plain workbook and an equation, whatever they are called', async () => {
+    await yes(docx({ 'word/embeddings/sheet.xlsx': xlsx(), 'word/embeddings/o.bin': compoundFile({ 'Equation Native': new Uint8Array(50) }) }));
+  });
+
+  it('refuses an embedded file that would be refused by itself, under any name and at any depth', async () => {
+    const macro = xlsx({ 'xl/vbaProject.bin': xml });
+    await no(docx({ 'word/embeddings/sheet.xlsx': macro }));
+    await no(docx({ 'word/media/image1.png': macro }));
+    await no(docx({ 'word/embeddings/a.docx': docx({ 'word/embeddings/b.xlsx': macro }) }));
+    await no(docx({ 'word/embeddings/other.zip': zipSync({ 'run.exe': xml }) }));
+    await no(docx({ 'word/embeddings/o.bin': compoundFile({ '\x01Ole10Native': new Uint8Array(50) }) }));
+    await no(docx({ 'word/embeddings/o.bin': compoundFile({ VBA: { dir: new Uint8Array(40) } }) }));
+    let deep = docx();
+    for (let i = 0; i < 5; i++) deep = docx({ 'word/embeddings/a.docx': deep });
+    await no(deep);
+  });
+
+  it('refuses a template or object loaded from elsewhere, however it is spelled', async () => {
+    await no(docx(link(`${RELS}/attachedTemplate`, 'https://example.com/t.dotm')));
+    await no(docx(link(`${RELS}/attachedTemplate`, 'file://server/share/t.dotm')));
+    await no(docx(link(`${RELS}/attachedTemplate`, '\\\\server\\share\\t.dotm')));
+    await no(docx(link(`${RELS}/oleObject`, 'https://example.com/a')));
+    await no(docx(link(`${RELS}/&#97;ttachedTemplate`, 'https://example.com/t.dotm')));
+    await no(docx(link(`${RELS}/attachedTemplate`, 'https://example.com/t.dotm', '&#69;xternal')));
+  });
+
+  it('takes web links, linked pictures and the author\'s own template path', async () => {
+    await yes(docx(link(`${RELS}/hyperlink`, 'https://example.com/?a=1&amp;b=2')));
+    await yes(docx(link(`${RELS}/image`, 'https://example.com/a.png')));
+    await yes(docx(link(`${RELS}/attachedTemplate`, 'file:///C:\\Templates\\Letter.dotx')));
+  });
+
+  it('answers quickly on a list made of blanks', async () => {
+    const blanks = ' '.repeat(1_000_000);
+    const started = performance.now();
+    for (const list of [blanks, `<Types${blanks}`, `<Types><Default Extension="a"${blanks}/></Types>`]) {
+      await no(docx({ '[Content_Types].xml': strToU8(list) }));
+    }
+    await no(docx({ 'word/_rels/a.rels': strToU8(blanks) }));
+    expect(performance.now() - started).toBeLessThan(2000);
   });
 });

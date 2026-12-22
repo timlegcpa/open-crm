@@ -11,7 +11,9 @@ const XLS = 'application/vnd.ms-excel';
 const VBA_NAMES = ['MACROS', 'VBA', '_VBA_PROJECT', '_VBA_PROJECT_CUR', 'PROJECTWM'];
 /** Where a locked file keeps its real, unreadable content ([MS-OFFCRYPTO]): behind a password, or a rights licence. */
 const LOCKED_NAMES = ['ENCRYPTEDPACKAGE', 'ENCRYPTIONINFO', '\x09DRMCONTENT'];
-const REFUSED_NAMES = new Set([...VBA_NAMES, ...LOCKED_NAMES]);
+/** Where a file of any kind is tucked inside: a packaged file (a program, say), or a newer Office file whole. */
+const PACKAGED_NAMES = ['\x01OLE10NATIVE', 'PACKAGE'];
+const REFUSED_NAMES = new Set([...VBA_NAMES, ...LOCKED_NAMES, ...PACKAGED_NAMES]);
 
 /**
  * True when a .doc or .xls carries macros, is locked with a password (so nobody
@@ -35,6 +37,22 @@ export function legacyOfficeRefused(mime: string, view: Uint8Array): boolean {
     const excel = streams.filter((e) => e.name === 'WORKBOOK' || e.name === 'BOOK');
     if (!(mime === DOC ? word : mime === XLS ? excel : []).some((e) => file.top.has(e))) return true;
     return !word.every((e) => plainWord(file.read(e))) || !excel.every((e) => plainWorkbook(file.read(e)));
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The same question of an object embedded in a newer Office file. It need not be a Word or
+ * Excel document (an equation is not), but any it holds must be plain.
+ */
+export function embeddedObjectRefused(view: Uint8Array): boolean {
+  try {
+    const file = readCompound(view);
+    if (file.entries.some((e) => REFUSED_NAMES.has(e.name))) return true;
+    const streams = file.entries.filter((e) => e.type === 2);
+    return !streams.filter((e) => e.name === 'WORDDOCUMENT').every((e) => plainWord(file.read(e)))
+      || !streams.filter((e) => e.name === 'WORKBOOK' || e.name === 'BOOK').every((e) => plainWorkbook(file.read(e)));
   } catch {
     return true;
   }

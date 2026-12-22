@@ -6,7 +6,7 @@
 // Pure TypeScript with no Deno or remote import: the upload function and the browser's own
 // check both load it, so the two answer alike.
 
-import { legacyOfficeRefused } from './legacy-office.ts';
+import { embeddedObjectRefused, legacyOfficeRefused } from './legacy-office.ts';
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -18,8 +18,71 @@ const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
  */
 export async function officeFileRefused(mime: string, bytes: ArrayBuffer | Uint8Array): Promise<boolean> {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  return await refused(mime, view, { bytes: MAX_EMBEDDED_BYTES }, 0);
+}
+
+/** Most entries a package may list, bytes of embedded files read in all, and files within files. */
+const MAX_ENTRIES = 10_000;
+const MAX_EMBEDDED_BYTES = 50 * 1024 * 1024;
+const MAX_DEPTH = 3;
+const MAX_XML_BYTES = 1024 * 1024;
+
+async function refused(mime: string, view: Uint8Array, budget: { bytes: number }, depth: number): Promise<boolean> {
   if ((mime === DOCX || mime === XLSX) && !isOfficePackage(mime, view)) return true;
-  return await containsMacros(mime, view);
+  if (await containsMacros(mime, view)) return true;
+  if (mime !== DOCX && mime !== XLSX) return false;
+  const entries = zipEntries(view);
+  if (!entries || entries.length > MAX_ENTRIES) return true;
+  for (const entry of entries) {
+    if (/\.rels$/i.test(entry.name) && (await loadsRemoteContent(view, entry))) return true;
+    if (await embeddedRefused(view, entry, budget, depth)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether a part is itself an Office file that would be refused as an upload. Told by its
+ * first bytes, never its name: opening the outer file offers the inner one just the same.
+ * A chart's own plain workbook passes; any other kind of package does not.
+ */
+async function embeddedRefused(view: Uint8Array, entry: ZipEntry, budget: { bytes: number }, depth: number): Promise<boolean> {
+  const head = await zipEntryHead(view, entry);
+  if (!head) return true;
+  const starts = (sig: number[]) => sig.every((b, i) => head[i] === b);
+  const zip = starts([0x50, 0x4b, 0x03, 0x04]);
+  if (!zip && !starts([0xd0, 0xcf, 0x11, 0xe0])) return false;
+  if (depth >= MAX_DEPTH) return true;
+  const inner = await zipEntryBytes(view, entry, budget.bytes);
+  if (!inner) return true;
+  budget.bytes -= inner.byteLength;
+  if (!zip) return embeddedObjectRefused(inner);
+  return (await refused(isOfficePackage(DOCX, inner) ? DOCX : XLSX, inner, budget, depth + 1));
+}
+
+/** Links Office follows only when a person clicks, or that carry no code: a web link, a linked picture, another workbook's values. */
+const PASSIVE_LINK = /\/(hyperlink|image|externallinkpath|xlpathmissing|xlstartup|xlalternatestartup|xllibrary)$/;
+/** A path on the reader's own drive: Word records the author's template this way in ordinary files. */
+const LOCAL_TARGET = /^file:\/\/\/[a-z]:/;
+
+/**
+ * Whether a relationships part names something elsewhere that Office loads by itself, such
+ * as a template, which can bring macros the file does not hold. Read only in the shape
+ * Office writes; an unreadable part answers true.
+ */
+async function loadsRemoteContent(view: Uint8Array, entry: ZipEntry): Promise<boolean> {
+  const xml = await zipEntryBytes(view, entry, MAX_XML_BYTES);
+  const text = xml ? utf8Xml(xml)?.toLowerCase() : null;
+  if (!text || LONG_GAP.test(text) || !RELATIONSHIP_LIST.test(text)) return true;
+  for (const [tag] of text.matchAll(RELATIONSHIP_TAG)) {
+    const attrs = attributes(tag);
+    if (!attrs) return true;
+    const mode = attrs.get('targetmode') ?? 'internal';
+    const type = attrs.get('type') ?? '';
+    // A character reference could spell a word this reads otherwise.
+    if (mode.includes('&') || type.includes('&')) return true;
+    if (mode !== 'internal' && !PASSIVE_LINK.test(type) && !LOCAL_TARGET.test(attrs.get('target') ?? '')) return true;
+  }
+  return false;
 }
 
 /**
@@ -78,22 +141,19 @@ async function containsMacros(mime: string, bytes: ArrayBuffer | Uint8Array): Pr
   if (!entries) return true;
   if (entries.some((e) => /(^|\/)vbaProject\.bin$/i.test(e.name) || /(^|\/)macrosheets\//i.test(e.name))) return true;
   const types = entries.find((e) => e.name.toLowerCase() === CONTENT_TYPES);
-  const xml = types ? await zipEntryBytes(view, types, 1024 * 1024) : null;
+  const xml = types ? await zipEntryBytes(view, types, MAX_XML_BYTES) : null;
   const text = xml ? plainUtf8Xml(xml)?.toLowerCase() : null;
   if (!text) return true;
 
   // Only the shape Office writes is read at all: so no comment, section,
   // instruction or odd attribute can make this reading differ from Office's.
-  if (!TYPE_LIST.test(text)) return true;
+  if (LONG_GAP.test(text) || !TYPE_LIST.test(text)) return true;
   const defaults = new Map<string, string>();
   const overrides = new Map<string, string>();
   const defaultTags = new Map<string, string>();
   for (const [tag, kind] of text.matchAll(TYPE_TAG)) {
-    const attrs = new Map<string, string>();
-    for (const [, name, , dq, sq] of tag.matchAll(ATTRIBUTE)) {
-      if (attrs.has(name)) return true;
-      attrs.set(name, dq ?? sq);
-    }
+    const attrs = attributes(tag);
+    if (!attrs) return true;
     const type = attrs.get('contenttype') ?? '';
     const [map, key] = kind === 'default'
       ? [defaults, attrs.get('extension')]
@@ -117,6 +177,23 @@ async function containsMacros(mime: string, bytes: ArrayBuffer | Uint8Array): Pr
   return !parts.some((n) => typeOf(n) === MAIN_PART_TYPE[mime]);
 }
 
+/** A tag's attributes, or null when one is given twice. */
+function attributes(tag: string): Map<string, string> | null {
+  const attrs = new Map<string, string>();
+  for (const [, name, , dq, sq] of tag.matchAll(ATTRIBUTE)) {
+    if (attrs.has(name)) return null;
+    attrs.set(name, dq ?? sq);
+  }
+  return attrs;
+}
+
+/**
+ * A run of blanks no writer leaves. Refused before the patterns below are tried: they
+ * look for blanks from every place a run could start, so one long run would cost its
+ * length squared.
+ */
+const LONG_GAP = /\s{100}/;
+
 /** One Default or Override entry of a type list (lowercased text). */
 const TYPE_TAG = /<(?:[a-z_][a-z0-9_.-]*:)?(default|override)\b[^>]*>/g;
 const MACRO_TYPE = /vbaproject|macroenabled|macrosheet/;
@@ -124,10 +201,13 @@ const MACRO_TYPE = /vbaproject|macroenabled|macrosheet/;
 const ATTRIBUTE = /\s+([a-z_][a-z0-9_.:-]*)\s*=\s*("([^"<>]*)"|'([^'<>]*)')/g;
 const ATTRS = String.raw`(?:\s+[a-z_][a-z0-9_.:-]*\s*=\s*(?:"[^"<>]*"|'[^'<>]*'))*`;
 const PREFIX = String.raw`(?:[a-z_][a-z0-9_.-]*:)?`;
-/** A whole type list as Office writes one, lowercased: declaration, Types, Default and Override entries, nothing else. */
-const TYPE_LIST = new RegExp(String.raw`^\ufeff?\s*(?:<\?xml${ATTRS}\s*\?>)?\s*<${PREFIX}types${ATTRS}\s*>`
-  + String.raw`(?:\s*<${PREFIX}(?:default|override)${ATTRS}\s*(?:/>|>\s*</${PREFIX}(?:default|override)\s*>))*`
-  + String.raw`\s*</${PREFIX}types\s*>\s*$`);
+/** A whole part as Office writes one, lowercased: declaration, the list, its entries, nothing else. */
+const listOf = (list: string, entry: string) => new RegExp(String.raw`^\ufeff?\s*(?:<\?xml${ATTRS}\s*\?>\s*)?<${PREFIX}${list}${ATTRS}\s*`
+  + String.raw`(?:/>|>(?:\s*<${PREFIX}(?:${entry})${ATTRS}\s*(?:/>|>\s*</${PREFIX}(?:${entry})\s*>))*`
+  + String.raw`\s*</${PREFIX}${list}\s*>)\s*$`);
+const TYPE_LIST = listOf('types', 'default|override');
+const RELATIONSHIP_LIST = listOf('relationships', 'relationship');
+const RELATIONSHIP_TAG = /<(?:[a-z_][a-z0-9_.-]*:)?relationship\b[^>]*>/g;
 
 /**
  * An XML part as text, only when the words in it can be read as they stand:
@@ -137,6 +217,12 @@ const TYPE_LIST = new RegExp(String.raw`^\ufeff?\s*(?:<\?xml${ATTRS}\s*\?>)?\s*<
  * as plain UTF-8 with none of these, so null is a file that is not Office's.
  */
 function plainUtf8Xml(bytes: Uint8Array): string | null {
+  const text = utf8Xml(bytes);
+  return text === null || text.includes('&') ? null : text;
+}
+
+/** The same, but `&` may stand: a web address holds it. The caller judges what it could spell. */
+function utf8Xml(bytes: Uint8Array): string | null {
   if (bytes.byteLength >= 2 && ((bytes[0] === 0xFF && bytes[1] === 0xFE) || (bytes[0] === 0xFE && bytes[1] === 0xFF))) return null;
   let text: string;
   try {
@@ -146,7 +232,7 @@ function plainUtf8Xml(bytes: Uint8Array): string | null {
   }
   const declared = /^\s*<\?xml[^>]*\bencoding\s*=\s*["']([^"']*)["']/i.exec(text)?.[1].toLowerCase();
   if (declared !== undefined && declared !== 'utf-8' && declared !== 'utf8') return null;
-  if (text.includes('\0') || text.includes('&') || /<!(doctype|entity)/i.test(text)) return null;
+  if (text.includes('\0') || /<!(doctype|entity)/i.test(text)) return null;
   return text;
 }
 
@@ -222,6 +308,29 @@ function zipEntries(view: Uint8Array): ZipEntry[] | null {
       at = extraEnd + u16(at + 32);
     }
     return at === directoryEnd && entries.some((e) => e.local === 0) ? entries : null;
+  } catch {
+    return null;
+  }
+}
+
+/** One entry's first bytes (8, or all of a shorter one), or null when it cannot be read. */
+async function zipEntryHead(view: Uint8Array, entry: ZipEntry): Promise<Uint8Array | null> {
+  try {
+    const { u16 } = littleEndian(view);
+    const start = entry.local + 30 + u16(entry.local + 26) + u16(entry.local + 28);
+    const raw = view.subarray(start, start + entry.compressed);
+    if (raw.byteLength !== entry.compressed) return null;
+    if (entry.method === 0) return raw.subarray(0, 8);
+    if (entry.method !== 8) return null;
+    const reader = new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+    const head: number[] = [];
+    while (head.length < 8) {
+      const { done, value } = await reader.read();
+      if (done) return new Uint8Array(head);
+      head.push(...value.subarray(0, 8 - head.length));
+    }
+    await reader.cancel();
+    return new Uint8Array(head);
   } catch {
     return null;
   }
