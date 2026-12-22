@@ -297,6 +297,23 @@ describe('an address the assistant set', () => {
     });
   });
 
+  it('the upgrade marks the leads already here and carries marks set before it to the address list', async () => {
+    const sql = readFileSync('supabase/migrations/0027_unconfirmed_addresses.sql', 'utf8');
+    const upgrade = sql.slice(sql.indexOf('-- Leads already here.'));
+    await session(db, asServer, async (tx) => {
+      await asSuper(tx);
+      // As an install stands that has the contact's marks and not yet the list's.
+      await tx.exec('ALTER TABLE public.contacts DISABLE TRIGGER trg_contacts_sync_to_marks');
+      await tx.query(`UPDATE public.contacts SET email_unconfirmed_since = now(), spouse_email = 'Early@example.test', spouse_email_unconfirmed_since = now() WHERE id = $1`, [mine]);
+      await tx.exec('ALTER TABLE public.contacts ENABLE TRIGGER trg_contacts_sync_to_marks');
+      const lead = (await tx.query<{ id: string }>(
+        `INSERT INTO public.contacts (first_name, email, source) VALUES ('Old', 'old-lead@example.test', 'lead_intake') RETURNING id`)).rows[0].id;
+      expect([await rowMark(tx, 'mine@example.test'), await rowMark(tx, 'early@example.test'), await rowMark(tx, 'old-lead@example.test', lead)]).toEqual([false, false, false]);
+      await tx.exec(upgrade);
+      expect([await rowMark(tx, 'mine@example.test'), await rowMark(tx, 'early@example.test'), await rowMark(tx, 'old-lead@example.test', lead)]).toEqual([true, true, true]);
+    });
+  });
+
   it('a spouse address the assistant set gets no invitation, first or repeated', async () => {
     await session(db, asServer, async (tx) => {
       await tx.query(`SELECT public.mcp_update_contact($1, '{"spouse_email":"sp@example.test"}'::jsonb, $2, NULL, NULL)`, [mine, OWNER_ID]);

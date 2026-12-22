@@ -275,3 +275,13 @@ $$;
 UPDATE public.contacts c SET email_unconfirmed_since = now()
  WHERE c.source = 'lead_intake' AND c.email IS NOT NULL AND c.email_unconfirmed_since IS NULL
    AND NOT EXISTS (SELECT 1 FROM public.client_portal_accounts a WHERE a.contact_id = c.id AND a.status = 'active');
+
+-- Marks set between 0019 or 0022 and this migration, carried to their rows.
+UPDATE public.contact_emails e SET unconfirmed_since = c.email_unconfirmed_since
+  FROM public.contacts c
+ WHERE e.contact_id = c.id AND e.kind = 'primary' AND e.unconfirmed_since IS NULL
+   AND c.email_unconfirmed_since IS NOT NULL AND lower(e.email) = lower(btrim(c.email));
+UPDATE public.contact_emails e SET unconfirmed_since = c.spouse_email_unconfirmed_since
+  FROM public.contacts c
+ WHERE e.contact_id = c.id AND e.kind = 'spouse' AND e.unconfirmed_since IS NULL
+   AND c.spouse_email_unconfirmed_since IS NOT NULL AND lower(e.email) = lower(btrim(c.spouse_email));
