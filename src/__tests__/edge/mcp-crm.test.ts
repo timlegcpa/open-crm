@@ -1587,18 +1587,21 @@ describe('the full-access tools', () => {
       `INSERT INTO public.needs_items (list_id, kind, label, status, sensitive, answer_ciphertext, sort_order) VALUES
          ($1, 'question', 'Account number', 'fulfilled', true, $2::text::bytea, 0),
          ($1, 'question', 'Old number', 'fulfilled', true, '\\x0102'::bytea, 1),
-         ($1, 'question', 'Preferred day', 'fulfilled', false, NULL, 2)`,
+         ($1, 'question', 'Preferred day', 'fulfilled', false, NULL, 2),
+         ($1, 'bank', 'Where to pay you', 'fulfilled', true, $2::text::bytea, 3)`,
       [list, sealed]);
     await db.query(`UPDATE public.needs_items SET answer_text = 'Mondays' WHERE list_id = $1 AND label = 'Preferred day'`, [list]);
     const read = await toolJson('read_request_answers', { contact_id: id });
     expect(read.isError, read.text).toBe(false);
     const items = read.json().lists[0].items as Array<Record<string, unknown>>;
-    expect(items.map((i) => [i.label, i.answer])).toEqual([['Account number', 'ACCT-0451'], ['Old number', null], ['Preferred day', 'Mondays']]);
+    expect(items.map((i) => [i.label, i.answer])).toEqual([['Account number', 'ACCT-0451'], ['Old number', null], ['Preferred day', 'Mondays'],
+      // Bank details are a sensitive answer like any other: this tool opens them.
+      ['Where to pay you', 'ACCT-0451']]);
     expect(items[1].answer_error).toMatch(/could not be opened/);
     expect(read.text).not.toMatch(/answer_ciphertext/);
     expect(read.json()).toMatchObject(UNTRUSTED_MARK);
     const audit = await db.query<{ details: Record<string, unknown> }>(`SELECT details FROM public.audit_logs WHERE action = 'mcp_read_request_answers' AND details ->> 'contact_id' = $1`, [id]);
-    expect(audit.rows.map((r) => r.details.sensitive_answers)).toEqual([2]);
+    expect(audit.rows.map((r) => r.details.sensitive_answers)).toEqual([3]);
   });
 
   it('marks a lead-intake note as client text, and leaves the owner\'s and the connector\'s notes unmarked', async () => {
