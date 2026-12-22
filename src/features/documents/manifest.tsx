@@ -23,7 +23,8 @@ export const manifest: FeatureManifest = {
   ownerRoutes: [{ path: 'documents/:id', element: <DocumentPage />, handle: BOUNDED_PAGE }],
   shellCounts: [{ key: 'to-review', label: 'To review', path: '/documents', order: 20, kind: 'waiting', Count: UnreviewedCount }],
   portalTabs: [{ label: 'Documents', icon: FileText, path: '/portal/documents', order: 20 }],
-  portalRoutes: [{ path: 'documents', element: <PortalDocumentsPage /> }],
+  // The explorer fills the screen and scrolls inside its own panes.
+  portalRoutes: [{ path: 'documents', element: <PortalDocumentsPage />, handle: BOUNDED_PAGE }],
   portalHomeCards: [{ key: 'documents', order: 20, Component: DocumentsCard }],
   contactTabs: [{ key: 'documents', label: 'Documents', order: 20, Component: DocumentsTab, badge: UnreviewedContactBadge }],
 };

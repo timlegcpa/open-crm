@@ -6,12 +6,13 @@ import { formatDate } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { renderContains } from '../lib/documentNames';
 import type { ClientFolder, Section } from '../types';
-import IconAction from './IconAction';
+import RowActions, { type RowAction, type RowDensity } from './RowActions';
 
 interface PortalDocsFolderRowProps {
   folder: ClientFolder;
   childCounts: { folders: number; files: number } | undefined;
   section: Section;
+  density: RowDensity;
   onOpen: (folderName: string) => void;
   selected?: boolean;
   isDrop?: boolean;
@@ -28,6 +29,7 @@ function PortalDocsFolderRow({
   folder,
   childCounts,
   section,
+  density,
   onOpen,
   selected = false,
   isDrop = false,
@@ -39,6 +41,10 @@ function PortalDocsFolderRow({
   onFolderDrop,
 }: PortalDocsFolderRowProps) {
   const editable = section === 'client';
+  const full = density === 'full';
+  const actions: RowAction[] = [];
+  if (editable && onRename) actions.push({ verb: 'Rename', icon: <Pencil size={14} aria-hidden="true" />, run: () => onRename(folder) });
+  if (editable && onDelete) actions.push({ verb: 'Delete', icon: <Trash2 size={14} aria-hidden="true" />, run: () => onDelete(folder), destructive: true });
   return (
     <li
       className={cn(
@@ -63,22 +69,14 @@ function PortalDocsFolderRow({
         className="flex min-w-0 flex-1 items-center gap-2.5 rounded-sm py-1"
       >
         <Folder size={18} aria-hidden="true" className="shrink-0 text-muted-foreground" />
-        <span className="truncate text-sm font-semibold text-foreground">{folder.name}</span>
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-semibold text-foreground">{folder.name}</span>
+          {!full && <span className="block truncate text-[12px] text-muted-foreground">{renderContains(childCounts)}</span>}
+        </span>
       </ClickRegion>
-      <span className="hidden w-28 shrink-0 text-[13px] text-muted-foreground sm:block">{renderContains(childCounts)}</span>
-      <span className="hidden w-24 shrink-0 text-right text-[13px] text-muted-foreground md:block">{formatDate(folder.created_at)}</span>
-      <div className="flex shrink-0 items-center justify-end gap-0.5 sm:w-28">
-        {editable && onRename && (
-          <IconAction label={`Rename folder ${folder.name}`} onClick={() => onRename(folder)}>
-            <Pencil size={14} aria-hidden="true" />
-          </IconAction>
-        )}
-        {editable && onDelete && (
-          <IconAction label={`Delete folder ${folder.name}`} onClick={() => onDelete(folder)} destructive>
-            <Trash2 size={14} aria-hidden="true" />
-          </IconAction>
-        )}
-      </div>
+      {full && <span className="w-28 shrink-0 text-[13px] text-muted-foreground">{renderContains(childCounts)}</span>}
+      {full && <span className="w-24 shrink-0 text-right text-[13px] text-muted-foreground">{formatDate(folder.created_at)}</span>}
+      <RowActions subject={`folder ${folder.name}`} actions={actions} density={density} />
     </li>
   );
 }
