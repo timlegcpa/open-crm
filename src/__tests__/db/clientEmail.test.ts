@@ -336,7 +336,12 @@ describe('an address the assistant set', () => {
       // Nor does an account no invitation opened: a start link did.
       const linked = (await tx.query<{ id: string }>(`INSERT INTO public.contacts (first_name, email, source) VALUES ('Linked', 'linked@example.test', 'lead_intake') RETURNING id`)).rows[0].id;
       await tx.query(`INSERT INTO public.client_portal_accounts (contact_id, status, role, invited_email) VALUES ($1, 'invited', 'primary', 'linked@example.test')`, [linked]);
+      // Nor does an invitation the owner took back.
+      const taken = (await tx.query<{ id: string }>(`INSERT INTO public.contacts (first_name, email, source) VALUES ('Taken', 'taken@example.test', 'lead_intake') RETURNING id`)).rows[0].id;
+      await tx.query(`SELECT public.create_portal_invitation($1, 'taken@example.test', 'h-taken', now() + interval '7 days', NULL)`, [taken]);
+      await tx.query(`UPDATE public.client_portal_accounts SET status = 'deactivated' WHERE contact_id = $1`, [taken]);
       await tx.exec(upgrade);
+      expect(await rowMark(tx, 'taken@example.test', taken)).toBe(true);
       expect(await rowMark(tx, 'linked@example.test', linked)).toBe(true);
       expect([await rowMark(tx, 'half@example.test', half), await rowMark(tx, 'half-spouse@example.test', half)]).toEqual([true, false]);
       expect([await aLead(), await aPlanted(), await anOwn()]).toEqual(['pending', 'revoked', 'pending']);

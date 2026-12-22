@@ -310,11 +310,14 @@ BEGIN
 END;
 $$;
 
--- Leads already here. An address the owner has invited stands: only the owner invites. A portal
--- account alone says less, since a request the connector sent could have opened it.
+-- Leads already here. An address stands when the owner invited it and has not taken that access
+-- back. An account alone says less: a request the connector sent could have opened it.
 UPDATE public.contacts c SET email_unconfirmed_since = now()
  WHERE c.source = 'lead_intake' AND c.email IS NOT NULL AND c.email_unconfirmed_since IS NULL
-   AND NOT EXISTS (SELECT 1 FROM public.portal_invitations i WHERE i.contact_id = c.id AND lower(btrim(i.email)) = lower(btrim(c.email)));
+   AND NOT EXISTS (
+     SELECT 1 FROM public.portal_invitations i
+       JOIN public.client_portal_accounts a ON a.contact_id = i.contact_id AND lower(btrim(a.invited_email)) = lower(btrim(i.email))
+      WHERE i.contact_id = c.id AND lower(btrim(i.email)) = lower(btrim(c.email)) AND a.status IN ('invited', 'active'));
 
 -- Addresses the connector set before there was a mark, from its audit rows: a refused call has
 -- an outcome other than 'updated'. A portal sign-in does not clear these: before the mark, a
