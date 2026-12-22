@@ -30,7 +30,7 @@ export interface ResendInviteResponse {
   ok: true;
 }
 
-export const RESEND_INVITE_ERRORS = ['bad_request', 'not_live', 'not_resendable', 'email_failed', 'site_url_missing', 'not_found', 'signer_not_found'] as const;
+export const RESEND_INVITE_ERRORS = ['bad_request', 'not_live', 'not_resendable', 'address_unconfirmed', 'email_failed', 'site_url_missing', 'not_found', 'signer_not_found'] as const;
 
 export interface ResendInviteDeps extends MailDeps {
   allowedOrigins: string[];
