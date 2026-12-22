@@ -100,7 +100,8 @@ export function sortFoldersByName<T extends FolderPathRow>(rows: T[]): T[] {
 
 const DOC_COLUMNS =
   'id, contact_id, uploaded_by, filename, original_filename, storage_path, file_size, mime_type, category, description, ' +
-  'created_at, updated_at, folder_path, held_by, reviewed_at, reviewed_by, encryption_iv, encryption_status, shared_with_contact_id';
+  'created_at, updated_at, folder_path, held_by, reviewed_at, reviewed_by, encryption_iv, encryption_status, shared_with_contact_id, ' +
+  'virus_scanned_at, virus_name, injection_risk, injection_flags, active_content_flags';
 const FOLDER_COLUMNS = 'id, contact_id, parent_path, name, created_at, held_by, reviewed_at, reviewed_by';
 
 // ---------------------------------------------------------------------------

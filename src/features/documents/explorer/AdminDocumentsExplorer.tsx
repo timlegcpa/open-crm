@@ -39,6 +39,7 @@ import ExplorerToolbar from './ExplorerToolbar';
 import UploadDropZone from './UploadDropZone';
 import { CreateButtons } from './ExplorerToolbar';
 import UploadProgressBar from './UploadProgressBar';
+import { ScanBadge } from '../ScanBadge';
 import DocumentViewer from '../viewer/DocumentViewer';
 import RenameDialog from './RenameDialog';
 import MoveDialog from './MoveDialog';
@@ -315,6 +316,7 @@ export default function AdminDocumentsExplorer({
       id: file.id,
       name: file.original_filename,
       mimeType: file.mime_type,
+      scan: file,
       reviewedAt: file.reviewed_at ?? null,
       folderPath: file.folder_path,
     });
@@ -568,6 +570,7 @@ export default function AdminDocumentsExplorer({
       id: file.id,
       name: file.original_filename,
       mimeType: file.mime_type,
+      scan: file,
       reviewedAt: file.reviewed_at ?? null,
       folderPath: file.folder_path,
     });
@@ -741,6 +744,7 @@ export default function AdminDocumentsExplorer({
                 <DocumentViewer
                   docId={state.previewTarget.id}
                   name={state.previewTarget.name}
+                  badge={<ScanBadge doc={state.previewTarget.scan} />}
                   fallbackMimeType={state.previewTarget.mimeType}
                   onClose={() => state.setPreviewTarget(null)}
                   onDownload={downloadPreviewTarget}
@@ -789,6 +793,7 @@ export default function AdminDocumentsExplorer({
             <DocumentViewer
               docId={state.previewTarget.id}
               name={state.previewTarget.name}
+              badge={<ScanBadge doc={state.previewTarget.scan} />}
               fallbackMimeType={state.previewTarget.mimeType}
               onClose={() => state.setPreviewTarget(null)}
               onDownload={downloadPreviewTarget}

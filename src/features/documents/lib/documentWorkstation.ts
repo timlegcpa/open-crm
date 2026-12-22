@@ -7,6 +7,8 @@
  * makes them unit-testable without mounting the component tree.
  */
 
+import type { ScanFacts } from '../../../../supabase/functions/_shared/document-scan';
+
 export interface WorkstationDoc {
   id: string;
   name: string;
@@ -14,6 +16,7 @@ export interface WorkstationDoc {
   folderPath: string;
   reviewedAt: string | null;
   createdAt: string | null;
+  scan: ScanFacts;
 }
 
 export interface WorkstationGroup {
@@ -40,6 +43,12 @@ export function toWorkstationDoc(row: Record<string, unknown>): WorkstationDoc {
     folderPath: (row.folder_path as string | null) ?? ROOT_PATH,
     reviewedAt: (row.reviewed_at as string | null) ?? null,
     createdAt: (row.created_at as string | null) ?? null,
+    scan: {
+      virus_scanned_at: row.virus_scanned_at as string | null | undefined,
+      virus_name: row.virus_name as string | null | undefined,
+      injection_risk: row.injection_risk as string | null | undefined,
+      active_content_flags: row.active_content_flags,
+    },
   };
 }
 

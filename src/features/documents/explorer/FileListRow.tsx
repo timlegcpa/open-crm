@@ -9,6 +9,7 @@ import type { ClientDocument, ClientFolder } from './types';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { TableCell, TableRow } from '@/components/ui/table';
+import { ScanBadge } from '../ScanBadge';
 import { ToneBadge } from '@/components/ui/tone-badge';
 import { ClickRegion } from '@/components/ui/click-region';
 import { cn } from '@/lib/utils';
@@ -347,6 +348,7 @@ function FileListRow({
               Shared
             </ToneBadge>
           )}
+          {fileDoc && <ScanBadge doc={fileDoc} />}
           </div>
         </TableCell>
 

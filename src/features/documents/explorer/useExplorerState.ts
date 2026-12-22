@@ -1,3 +1,4 @@
+import type { ScanFacts } from '../../../../supabase/functions/_shared/document-scan';
 import { useState, useCallback, useRef } from 'react';
 import { selectRange } from './selectRange';
 import { Building2, User, type LucideIcon } from 'lucide-react';
@@ -46,6 +47,7 @@ export interface PreviewTarget {
   // Source row's folder_path, carried here because overview-opened previews
   // (handlePreviewFileFromOverview) show docs the current atPath cache doesn't contain.
   folderPath: string;
+  scan: ScanFacts;
 }
 
 export interface UploadProgress {

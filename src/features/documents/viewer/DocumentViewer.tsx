@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, type ReactNode } from 'react';
 import { X, Download, Check, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import PreviewSurface from './PreviewSurface';
@@ -8,6 +8,8 @@ import { ZOOM_STEPS, nextZoomStep, prevZoomStep } from './zoom';
 interface DocumentViewerProps {
   docId: string;
   name: string;
+  /** Owner only: what the virus scan says, beside the name. */
+  badge?: ReactNode;
   /**
    * Mime type of the row, known from the file-listing query. Used as a fallback
    * when the preview-loader returns 'unknown' or 'application/octet-stream'
@@ -34,6 +36,7 @@ interface DocumentViewerProps {
 export default function DocumentViewer({
   docId,
   name,
+  badge,
   fallbackMimeType,
   onClose,
   onDownload,
@@ -68,6 +71,7 @@ export default function DocumentViewer({
           quiet ghost that undoes. Everything else is a ghost. */}
       <div className="flex h-10 flex-shrink-0 items-center gap-1.5 border-b border-border px-3">
         <p className="min-w-0 flex-1 truncate text-[12.5px] font-medium text-foreground" title={name}>{name}</p>
+        {badge}
         {isZoomable && (
           <div className="mr-1 flex items-center gap-0.5">
             <Button variant="ghost" size="icon-xs" className="text-muted-foreground" onClick={zoomOut} title="Zoom out" aria-label="Zoom out" disabled={zoom <= ZOOM_STEPS[0]}>

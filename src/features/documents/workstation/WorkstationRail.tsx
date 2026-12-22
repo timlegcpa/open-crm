@@ -7,6 +7,7 @@ import { ClickRegion } from '@/components/ui/click-region';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Segmented } from '@/components/ui/segmented';
 import { cn } from '@/lib/utils';
+import { ScanBadge } from '../ScanBadge';
 import type { Section } from '../types';
 
 const SECTION_OPTIONS: ReadonlyArray<{ value: Section; label: string }> = [
@@ -159,6 +160,7 @@ export default function WorkstationRail({
                         </span>
                       )}
                       <span className="min-w-0 flex-1 truncate">{doc.name}</span>
+                      <ScanBadge doc={doc.scan} />
                     </Button>
                   );
                 })}

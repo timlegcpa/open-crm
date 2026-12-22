@@ -1,3 +1,4 @@
+import type { ScanFacts } from '../../../supabase/functions/_shared/document-scan';
 import { childPath } from './lib/folderPath';
 
 /**
@@ -13,7 +14,7 @@ export function isSection(value: unknown): value is Section {
 }
 
 /** A row of client_documents, as the browser reads it. */
-export interface ClientDocument {
+export interface ClientDocument extends ScanFacts {
   id: string;
   contact_id: string;
   uploaded_by: string | null;

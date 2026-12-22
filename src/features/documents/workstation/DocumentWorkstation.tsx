@@ -55,6 +55,7 @@ import {
   resolveShortcut,
 } from '../lib/documentWorkstation';
 import { isAnnotatable, isZoomableMime } from '../viewer/mime';
+import { ScanBadge } from '../ScanBadge';
 import WorkstationRail from './WorkstationRail';
 import { SendAsFaxButton } from '@/features/fax/SendAsFaxButton';
 import SendForSignatureButton from './SendForSignatureButton';
@@ -487,6 +488,7 @@ export default function DocumentWorkstation({
               {folderLabel(activeDoc.folderPath)} · {activeDoc.name}
             </span>
           )}
+          {activeDoc && <ScanBadge doc={activeDoc.scan} />}
         </div>
 
         {/* Document traversal. The arrow keys have always done this; nothing on
