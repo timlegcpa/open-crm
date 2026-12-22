@@ -1463,12 +1463,17 @@ describe('the document tools', () => {
   const PDF = new TextEncoder().encode('%PDF-1.7 example');
   const b64 = (b: Uint8Array) => Buffer.from(b).toString('base64');
   let seq = 0;
-  const fresh = () => {
+  const names = new Map<string, string>();
+  const fresh = async () => {
     seq += 1;
-    return seedContact(db, { first_name: 'Grace', last_name: `Documents ${seq}` });
+    const id = await seedContact(db, { first_name: 'Grace', last_name: `Documents ${seq}` });
+    names.set(id, `Grace Documents ${seq}`);
+    return id;
   };
+  /** The go-ahead for this contact, as the owner gave it. */
+  const confirmed = (contact: string) => ({ contact_id: contact, contact_name: names.get(contact), confirmed_with_user: true });
   const upload = (contact: string, over: Record<string, unknown> = {}) =>
-    toolJson('upload_document', { contact_id: contact, filename: 'Signed contract.pdf', content_base64: b64(PDF), ...over });
+    toolJson('upload_document', { ...confirmed(contact), filename: 'Signed contract.pdf', content_base64: b64(PDF), ...over });
   const rows = async (contact: string) =>
     (await db.query<Record<string, any>>(`SELECT * FROM public.client_documents WHERE contact_id = $1`, [contact])).rows;
 
@@ -1513,13 +1518,62 @@ describe('the document tools', () => {
     expect(await rows(id)).toEqual([]);
   });
 
+  it('uploads nothing without the go-ahead, before the file is even read', async () => {
+    const id = await fresh();
+    const before = storage.size;
+    for (const flag of [undefined, false, 'true', 1, null]) {
+      // The contents would be refused too: the go-ahead is what is asked for first.
+      const out = await upload(id, { confirmed_with_user: flag, content_base64: 'not base64!!' });
+      expect([flag, out.isError]).toEqual([flag, true]);
+      expect(out.text).toMatch(/^Not uploaded\. Read the contact's name, the file name and the folder back to your user/);
+    }
+    expect(storage.size).toBe(before);
+    expect(await rows(id)).toEqual([]);
+  });
+
+  it("uploads nothing when the contact's name is not the one on that record, and never says whose it is", async () => {
+    const id = await fresh();
+    const other = await fresh();
+    const before = storage.size;
+    // A swapped contact_id: the go-ahead was for one contact, the id is another's.
+    const swapped = await upload(id, { contact_id: other });
+    expect(swapped.isError).toBe(true);
+    expect(swapped.text).toMatch(/^Not uploaded\. contact_name is not the name on that contact/);
+    expect(swapped.text).not.toContain(names.get(other)!);
+    for (const contact_name of [undefined, '', '   ', 7, ['Grace']]) {
+      expect((await upload(id, { contact_name })).text).toMatch(/^Not uploaded\. contact_name is required/);
+    }
+    expect(storage.size).toBe(before);
+    expect(await rows(id)).toEqual([]);
+    expect(await rows(other)).toEqual([]);
+    expect((await upload(id, { contact_name: ` ${names.get(id)!.toUpperCase()} ` })).isError).toBe(false);
+  });
+
+  it('stores nothing once the day is full; a day that fills while the file is stored files nothing', async () => {
+    const id = await fresh();
+    const live = serviceClient(db);
+    const run = async (fn: string) => {
+      const capped = { rpc: (name: string, args: Record<string, unknown>) => (name === fn ? Promise.resolve({ data: { outcome: 'daily_limit' }, error: null }) : live.rpc(name, args)) };
+      const h = createMcpCrmHandler(liveDeps({ db: capped as unknown as McpCrmDeps['db'] }));
+      const res = await (await post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'upload_document', arguments: { ...confirmed(id), filename: 'a.pdf', content_base64: b64(PDF) } } }, BEARER, h)).json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
+      return res.result;
+    };
+    const before = storage.size;
+    const early = await run('mcp_upload_check');
+    expect(early.isError).toBe(true);
+    expect(early.content[0].text).toMatch(/^Not uploaded\. 50 files/);
+    expect(storage.size).toBe(before);
+    expect((await run('mcp_file_document')).content[0].text).toMatch(/^Not uploaded\. 50 files/);
+    expect(await rows(id)).toEqual([]);
+  });
+
   it('stores nothing with no document key', async () => {
     const id = await fresh();
     const before = storage.size;
     const h = createMcpCrmHandler(liveDeps({
       privileged: createPrivilegedOps({ piiKey: ANSWER_KEY, documentKey: null, download: throwInternal, upload: async (path, content) => { storage.set(path, content); } }),
     }));
-    const res = await (await post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'upload_document', arguments: { contact_id: id, filename: 'a.pdf', content_base64: b64(PDF) } } }, BEARER, h)).json() as { result: { isError: boolean; content: Array<{ text: string }> } };
+    const res = await (await post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'upload_document', arguments: { ...confirmed(id), filename: 'a.pdf', content_base64: b64(PDF) } } }, BEARER, h)).json() as { result: { isError: boolean; content: Array<{ text: string }> } };
     expect(res.result.isError).toBe(true);
     expect(res.result.content[0].text).toMatch(/^Nothing was uploaded/);
     expect(storage.size).toBe(before);
@@ -1531,7 +1585,7 @@ describe('the document tools', () => {
       let n = 0;
       const flaky = { rpc: (fn: string, args: Record<string, unknown>) => (fn === 'mcp_file_document' ? fail((n += 1), () => live.rpc(fn, args)) : live.rpc(fn, args)) };
       const h = createMcpCrmHandler(liveDeps({ db: flaky as unknown as McpCrmDeps['db'] }));
-      const res = await (await post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'upload_document', arguments: { contact_id: contact, filename: 'a.pdf', content_base64: b64(PDF) } } }, BEARER, h)).json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
+      const res = await (await post({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'upload_document', arguments: { ...confirmed(contact), filename: 'a.pdf', content_base64: b64(PDF) } } }, BEARER, h)).json() as { result: { isError?: boolean; content: Array<{ text: string }> } };
       return res.result;
     };
     const one = await fresh();

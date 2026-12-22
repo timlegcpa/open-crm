@@ -57,7 +57,8 @@ export const allowlist: DomainAllowlist = {
     'mcp_read_document(uuid,uuid,text,text)',
     // 0018_mcp_documents: the connector's document and folder tools.
     'mcp_folder_levels_ensure(uuid,text,text)',
-    'mcp_contact_exists(uuid)',
+    'mcp_upload_cap_reached()',
+    'mcp_upload_check(uuid,text,uuid,text,text)',
     'mcp_file_document(uuid,text,text,text,text,bigint,text,text,uuid,text,text)',
     'mcp_move_document(uuid,uuid,text,text,uuid,text,text)',
     'mcp_delete_document(uuid,uuid,uuid,text,text)',

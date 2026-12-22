@@ -1,7 +1,8 @@
 // The safety contract of the connector's destructive tools, mechanized over the source.
 //
-// Eleven tools need the user's explicit go-ahead (confirmed_with_user): delete_quote,
-// delete_request and delete_note, which destroy a row; update_contact and update_note,
+// Fourteen tools need the user's explicit go-ahead (confirmed_with_user): delete_quote,
+// delete_request, delete_note, delete_document and delete_folder, which destroy a row;
+// upload_document, which puts a file in front of a contact; update_contact and update_note,
 // which overwrite what was recorded; accept_quote, which turns a proposal into live work;
 // correct_contact_email, which moves a routing address; send_request and remind_request,
 // which email a client and cannot be recalled; and close_request and accept_request, which
@@ -112,8 +113,9 @@ const required = requiredByTool(SOURCE);
 const bodies = handlerBodies(SOURCE);
 /** The tools that act only on the user's explicit go-ahead. Every delete_* tool must be one. */
 const CONFIRMED = [
-  'accept_quote', 'accept_request', 'close_request', 'correct_contact_email', 'delete_note', 'delete_quote',
-  'delete_request', 'remind_request', 'send_request', 'update_contact', 'update_note',
+  'accept_quote', 'accept_request', 'close_request', 'correct_contact_email', 'delete_document',
+  'delete_folder', 'delete_note', 'delete_quote', 'delete_request', 'remind_request', 'send_request', 'update_contact',
+  'update_note', 'upload_document',
 ];
 /** The tools that email a client. Each spends the per-request send budget. */
 const OUTWARD = ['remind_request', 'send_request'];
@@ -128,9 +130,9 @@ const confirming = Object.keys(required).filter((n) => required[n].includes('con
 
 describe('the destructive tool contract', () => {
   it('finds every tool and the guarded ones (the parser still works)', () => {
-    expect(Object.keys(required)).toHaveLength(31);
+    expect(Object.keys(required)).toHaveLength(37);
     expect(Object.keys(bodies).sort()).toEqual(Object.keys(required).sort());
-    expect(destructive.sort()).toEqual(['delete_note', 'delete_quote', 'delete_request']);
+    expect(destructive.sort()).toEqual(['delete_document', 'delete_folder', 'delete_note', 'delete_quote', 'delete_request']);
     for (const tool of destructive) expect(CONFIRMED).toContain(tool);
   });
 
@@ -254,6 +256,15 @@ describe('the destructive tool contract', () => {
     expect(body).not.toMatch(/error\.message|\$\{error/);
   });
 
+  it('upload_document checks the go-ahead, then the name and the cap, before it decodes or stores anything', () => {
+    expect(required.upload_document).toEqual(['contact_id', 'contact_name', 'filename', 'content_base64', 'confirmed_with_user']);
+    const body = bodies.upload_document;
+    const order = ['args.confirmed_with_user !== true', "'mcp_upload_check'", 'readAgentUpload(args)', 'storeDocument(', "'mcp_file_document'"].map((s) => body.indexOf(s));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(TOOLS.find((t) => t.name === 'upload_document')!.description).toMatch(/contact's name, the file name and the folder.*will be able to open it/);
+  });
+
   it('the moves are compare-and-swapped on what the caller read', () => {
     expect(required.set_contact_status).toEqual(['contact_id', 'status', 'expected_status']);
     expect(bodies.set_contact_status).toContain('p_expected_status: args.expected_status');
@@ -303,12 +314,15 @@ describe('the destructive tool contract', () => {
   });
 });
 
+/** The tools that put new content in front of a contact the moment they run. */
+const OPEN_WORLD = ['upload_document'];
+
 describe('the tool annotations', () => {
   type Hints = { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
   const hints = Object.fromEntries(TOOLS.map((t) => [t.name, (t as { annotations?: Hints }).annotations]));
 
-  it('every tool carries annotations and says it is closed-world', () => {
-    for (const t of TOOLS) expect([t.name, hints[t.name]?.openWorldHint]).toEqual([t.name, false]);
+  it('every tool carries annotations and says it is closed-world, but the ones that show a contact something new', () => {
+    for (const t of TOOLS) expect([t.name, hints[t.name]?.openWorldHint]).toEqual([t.name, OPEN_WORLD.includes(t.name)]);
   });
 
   it('only the eight reads are read-only', () => {

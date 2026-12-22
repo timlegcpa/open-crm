@@ -14,7 +14,7 @@
 --   * No function here deletes a stored object, or returns a path so that something else
 --     can. A deleted document keeps its encrypted object, and the audit row keeps what is
 --     needed to put the row back (the object's path, its IV, its name and type).
---   * Deletes are bounded: 50 documents a day through the connector. The go-ahead is a flag
+--   * Uploads and deletes are bounded: 50 documents a day each through the connector. The go-ahead is a flag
 --     a model sets, and a model reads text clients wrote.
 --   * A refusal is an outcome with a fixed name, never a raised error with a value in it.
 
@@ -50,20 +50,60 @@ BEGIN
 END;
 $$;
 
--- Asked before an upload is stored, so a wrong contact id never leaves an object behind.
-CREATE FUNCTION public.mcp_contact_exists(p_contact_id uuid)
+-- Whether the connector has filed its 50 documents for the last day. Counted on the audit
+-- rows, which nothing can change: a document deleted since still counts.
+CREATE FUNCTION public.mcp_upload_cap_reached()
 RETURNS boolean
 LANGUAGE sql
 STABLE
 SET search_path = ''
-AS $$ SELECT EXISTS (SELECT 1 FROM public.contacts c WHERE c.id = p_contact_id) $$;
+AS $$
+  SELECT count(*) >= 50 FROM public.audit_logs a
+   WHERE a.action = 'mcp_upload_document' AND a.created_at > now() - interval '24 hours'
+$$;
+
+-- Asked before an upload is stored, so a refused one leaves no object behind. The contact
+-- can open the file at once, so the id alone is not enough: the name the owner confirmed
+-- must be the name on that record (the business name, where the contact has no other).
+-- Case, spacing and the way an accent is encoded do not matter; part of a name does not
+-- pass. A mismatch is recorded without the name that was given, and the real one is never
+-- in the answer.
+CREATE FUNCTION public.mcp_upload_check(p_contact_id uuid, p_contact_name text, p_actor uuid, p_ip text, p_user_agent text)
+RETURNS jsonb
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_name text;
+  v_given text := lower(btrim(regexp_replace(normalize(COALESCE(p_contact_name, ''), NFKC), '\s+', ' ', 'g')));
+  v_reason text;
+BEGIN
+  SELECT COALESCE(NULLIF(btrim(c.full_name), ''), c.business_name, '') INTO v_name
+    FROM public.contacts c WHERE c.id = p_contact_id;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('outcome', 'not_found');
+  END IF;
+  v_name := lower(btrim(regexp_replace(normalize(v_name, NFKC), '\s+', ' ', 'g')));
+  IF v_given = '' OR v_given <> v_name THEN
+    v_reason := 'name_mismatch';
+  ELSIF public.mcp_upload_cap_reached() THEN
+    v_reason := 'daily_limit';
+  ELSE
+    RETURN jsonb_build_object('outcome', 'ok');
+  END IF;
+  PERFORM public.mcp_audit_row(p_actor, 'mcp_upload_document_refused',
+    jsonb_build_object('contact_id', p_contact_id, 'reason', v_reason), p_ip, p_user_agent);
+  RETURN jsonb_build_object('outcome', v_reason);
+END;
+$$;
 
 -- File a document the server has already encrypted and stored: its folders, its row in the
 -- owner's section, the contact's activity row and the audit row, all or nothing.
 --
 -- Safe to call again with the same object: the second call answers with the row the first
--- one made. A lost answer is therefore settled by asking again, and the lock makes a
--- second call wait for a first that is still running.
+-- one made, before the cap is looked at, so it neither counts twice nor is refused. A lost
+-- answer is therefore settled by asking again. The one lock makes a second call wait for a
+-- first that is still running, and keeps uploads side by side from passing the cap.
 CREATE FUNCTION public.mcp_file_document(
   p_contact_id uuid, p_folder_path text, p_filename text, p_original_filename text, p_storage_path text,
   p_file_size bigint, p_mime_type text, p_encryption_iv text, p_actor uuid, p_ip text, p_user_agent text)
@@ -74,7 +114,7 @@ AS $$
 DECLARE
   v_id uuid;
 BEGIN
-  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('mcp_file_document:' || p_storage_path, 0));
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('mcp_file_document', 0));
   SELECT d.id INTO v_id FROM public.client_documents d
    WHERE d.storage_path = p_storage_path AND d.contact_id = p_contact_id
    ORDER BY d.created_at LIMIT 1;
@@ -83,6 +123,11 @@ BEGIN
   END IF;
   IF NOT EXISTS (SELECT 1 FROM public.contacts c WHERE c.id = p_contact_id) THEN
     RETURN jsonb_build_object('outcome', 'not_found');
+  END IF;
+  IF public.mcp_upload_cap_reached() THEN
+    PERFORM public.mcp_audit_row(p_actor, 'mcp_upload_document_refused',
+      jsonb_build_object('contact_id', p_contact_id, 'reason', 'daily_limit'), p_ip, p_user_agent);
+    RETURN jsonb_build_object('outcome', 'daily_limit');
   END IF;
 
   BEGIN
@@ -375,7 +420,8 @@ $$;
 
 REVOKE ALL ON FUNCTION
   public.mcp_folder_levels_ensure(uuid, text, text),
-  public.mcp_contact_exists(uuid),
+  public.mcp_upload_cap_reached(),
+  public.mcp_upload_check(uuid, text, uuid, text, text),
   public.mcp_file_document(uuid, text, text, text, text, bigint, text, text, uuid, text, text),
   public.mcp_move_document(uuid, uuid, text, text, uuid, text, text),
   public.mcp_delete_document(uuid, uuid, uuid, text, text),
@@ -386,7 +432,8 @@ FROM PUBLIC, anon, authenticated, service_role;
 
 GRANT EXECUTE ON FUNCTION
   public.mcp_folder_levels_ensure(uuid, text, text),
-  public.mcp_contact_exists(uuid),
+  public.mcp_upload_cap_reached(),
+  public.mcp_upload_check(uuid, text, uuid, text, text),
   public.mcp_file_document(uuid, text, text, text, text, bigint, text, text, uuid, text, text),
   public.mcp_move_document(uuid, uuid, text, text, uuid, text, text),
   public.mcp_delete_document(uuid, uuid, uuid, text, text),

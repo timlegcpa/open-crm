@@ -63,6 +63,32 @@ describe('filing an upload', () => {
   });
 });
 
+describe('the check before an upload is stored', () => {
+  const check = (contact: string, name: string) => call('mcp_upload_check', contact, name);
+
+  it('passes the name on the record, whatever its case, spacing or accents encoding', async () => {
+    const id = await seedContact(db, { first_name: 'Ren\u00e9e', last_name: 'Example' });
+    for (const name of ['Ren\u00e9e Example', '  ren\u00e9e   EXAMPLE ', 'Rene\u0301e\u00a0Example']) {
+      expect([name, await check(id, name)]).toEqual([name, { outcome: 'ok' }]);
+    }
+    const business = await seedContact(db, { first_name: '', last_name: '', business_name: 'Example Works' });
+    expect(await check(business, 'example works')).toEqual({ outcome: 'ok' });
+  });
+
+  it("refuses any other name, never saying the real one, and records it without the name given", async () => {
+    const id = await seedContact(db, { first_name: 'Cy', last_name: 'Example', business_name: 'Cy Works' });
+    for (const name of ['Ada Example', 'Cy', 'Example', 'Cy Works', '', ' ', '%', 'Cy Example Jr']) {
+      expect([name, await check(id, name)]).toEqual([name, { outcome: 'name_mismatch' }]);
+    }
+    const nameless = await seedContact(db, { first_name: '', last_name: '' });
+    expect(await check(nameless, '')).toEqual({ outcome: 'name_mismatch' });
+    expect(await check(randomUUID(), 'Cy Example')).toEqual({ outcome: 'not_found' });
+    const refused = await audits('mcp_upload_document_refused', id);
+    expect(refused).toHaveLength(8);
+    expect(refused[0]).toEqual({ contact_id: id, reason: 'name_mismatch', source: 'mcp' });
+  });
+});
+
 describe('moving a document', () => {
   it('moves and renames within its own section, making the folder, and audits both ends', async () => {
     const id = await fresh();
@@ -116,6 +142,39 @@ describe('deleting a document', () => {
     expect(await call('mcp_delete_document', id, doc)).toEqual({ outcome: 'daily_limit' });
     expect(await row(doc)).toBeDefined();
   });
+});
+
+describe('the daily upload cap', () => {
+  it('stops at 50 in a day, in the check and in the filing, but a repeat of a filed upload still answers', async () => {
+    // Its own database: every other test here files documents too.
+    const own = await createDb();
+    await seedCore(own);
+    const id = await seedContact(own, { first_name: 'Cap', last_name: 'Example' });
+    const run = (fn: string, ...args: unknown[]) =>
+      own.transaction(async (tx) => {
+        await tx.exec('SET LOCAL ROLE service_role');
+        const all = [...args, ...AUDIT];
+        return (await tx.query<{ r: Json }>(`SELECT public.${fn}(${all.map((_, i) => `$${i + 1}`).join(', ')}) AS r`, all)).rows[0].r;
+      });
+    const upload = (n: number) => run('mcp_file_document', id, '/', 'x.enc', 'a.pdf', `${id}/${n}.enc`, 10, 'application/pdf', 'aXYtMDEyMzQ1Njc4');
+    const past = (n: number, age: string) =>
+      own.query(`INSERT INTO public.audit_logs (user_id, action, details, created_at) SELECT $1, 'mcp_upload_document', '{}', now() - $3::interval FROM generate_series(1, $2::int)`, [OWNER_ID, n, age]);
+    await past(60, '25 hours');
+    await past(48, '1 hour');
+    const first = await upload(1);
+    expect(first.outcome).toBe('filed');
+    // Asked again, it is not counted again: one more still fits.
+    expect(await upload(1)).toEqual(first);
+    expect(await run('mcp_upload_check', id, 'Cap Example')).toEqual({ outcome: 'ok' });
+    const last = await upload(2);
+    expect(last.outcome).toBe('filed');
+    expect(await run('mcp_upload_check', id, 'Cap Example')).toEqual({ outcome: 'daily_limit' });
+    expect(await upload(3)).toEqual({ outcome: 'daily_limit' });
+    // The retry after a lost answer to the last one that fitted.
+    expect(await upload(2)).toEqual(last);
+    expect((await own.query(`SELECT 1 FROM public.client_documents`)).rows).toHaveLength(2);
+    expect((await own.query(`SELECT 1 FROM public.audit_logs WHERE action = 'mcp_upload_document_refused' AND details ->> 'reason' = 'daily_limit'`)).rows).toHaveLength(2);
+  }, 60_000);
 });
 
 describe('folders', () => {
