@@ -211,7 +211,7 @@ requests screen), accept answers (accepting the last one closes the request, as 
 close a request, and pause its reminders. It can fax a contact's PDF and email one contact, each
 prepared first and sent once after a go-ahead; the email may carry a link to one document, which
 opens a page where the client downloads it once, within 7 days. An address the assistant put on a
-contact gets nothing until the owner confirms it on the record. Every call is audited. When the consent screen gains a
+contact works at once, with no step in the CRM, so look at address changes in the audit log now and then. Every call is audited. When the consent screen gains a
 power, connections approved on the older screen stop working until the owner approves again, and
 an approval given on the older screen can never become a connection. Settings, AI connector lists the
 connections and revokes them. The full tool list is in the README.
