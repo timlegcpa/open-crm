@@ -8,6 +8,7 @@ export const JOB_KIND_LABELS: Record<JobKind, string> = {
   'esign:expire_envelopes': 'Expire e-signature envelopes',
   'needs:reminder_dispatch': 'Request reminders',
   'portal:daily_digest': 'Portal daily digest',
+  'fax:sync': 'Check for faxes',
   'ops:maintenance': 'Clean up old records',
 };
 
@@ -56,6 +57,11 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   impersonate_end: 'View as client ended',
   // Group email
   group_email_sent: 'Group email sent',
+  // Faxes
+  fax_sent: 'Fax sent',
+  fax_viewed: 'Received fax opened',
+  fax_filed: 'Received fax filed',
+  fax_dismissed: 'Received fax dismissed',
   // Messages (written by the key table's trigger)
   messages_key_created: 'Messages encryption set up',
   messages_key_rewrapped: 'Messages password or recovery key changed',
@@ -125,6 +131,13 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   mcp_resend_esign_invite: 'Agent resent a signing link',
   mcp_void_esign_envelope: 'Agent voided an envelope',
   mcp_delete_esign_draft: 'Agent deleted a draft envelope',
+  mcp_list_faxes: 'Agent read the faxes',
+  mcp_preview_fax: 'Agent prepared a fax',
+  mcp_send_fax: 'Agent sent a fax',
+  mcp_preview_client_email: 'Agent prepared an email',
+  mcp_send_client_email: 'Agent emailed a contact',
+  contact_email_confirmed: 'Contact address confirmed',
+  document_link_used: 'Emailed document downloaded',
   portal_login_email_changed: 'Portal sign-in email changed',
 };
 

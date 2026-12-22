@@ -57,6 +57,7 @@ function context(over: Partial<ToolContext> = {}): ToolContext {
     privileged: { openAnswer: unexpected, readDocument: unexpected, storeDocument: unexpected },
     siteUrl: 'https://crm.example.test',
     contactDelete: ops(),
+    direct: { faxConfigured: false, sendFax: unexpected, compose: unexpected, copy: unexpected },
     esign: {
       create: unexpected, readPages: unexpected, send: unexpected, resend: unexpected, void: unexpected, clearFiles: unexpected, receipt: unexpected,
     },
@@ -238,6 +239,8 @@ describe('mcp_delete_contact_check', () => {
       client_activity_log: 'a log of sign-ins and uploads',
       impersonation_sessions: 'a record of the owner viewing the portal',
       crm_email_recipients: 'the delivery line of an email already sent',
+      client_emails: 'an email already sent, of which the owner has a copy',
+      document_download_links: 'a one-time link, gone with its email',
     };
     const counted: Record<string, string> = {
       client_portal_accounts: 'portal_accounts', contact_emails: 'email_addresses', organizations: 'businesses', contact_services: 'quotes',

@@ -145,7 +145,14 @@ typed or drawn signature, or decline. **Anyone** holding an executed copy can ch
 
 **AI connector.** An assistant can take a PDF already on a contact's file through the same steps
 with no browser: make a draft, look at each page as a picture, place the boxes, and, once the
-owner says yes, send it. See [AI connector](#ai-connector-mcp-0007_mcp-0015_mcp-0017_crm_full_access-0018_mcp_documents-0019_requests-0020_mcp_esign-0023_board_issues-0024_mcp_delete_contact).
+owner says yes, send it. See [AI connector](#ai-connector-mcp-0007_mcp-0015_mcp-0017_crm_full_access-0018_mcp_documents-0019_requests-0020_mcp_esign-0021_faxes-0022_client_emails-0023_board_issues-0024_mcp_delete_contact).
+
+## Fax (`fax`, `0021_faxes`)
+
+**Owner.** Fax a contact's PDF from Documents, after a last look at the file, the contact and the
+number. The Faxes page lists what was sent, with its state and a confirmation page to download,
+and the received faxes waiting to be filed to a contact or dismissed; their count shows in the
+nav. Optional: it needs a Sinch account.
 
 ## Work board (`board`, `0008_board`, `0023_board_issues`)
 
@@ -160,7 +167,7 @@ number of days you set under Settings, Board (14 until you change it), and can b
 
 **Owner.** Write an email, choose the contacts to send it to, review who will be skipped and why (a stage that is never emailed, an unsubscribed address), and send.
 See each campaign's recipients and delivery state, and on each contact the group emails it was
-sent.
+sent and the emails an AI assistant sent it.
 
 **Recipient.** Every message carries an unsubscribe link (and one-click unsubscribe headers);
 the address is then never sent group email again.
@@ -170,7 +177,7 @@ the address is then never sent group email again.
 **Owner.** Leads and won clients by month and by source, monthly targets, ad spend with cost
 per lead and cost per acquisition, and recurring revenue from accepted quotes.
 
-## AI connector (`mcp`, `0007_mcp`, `0015_mcp`, `0017_crm_full_access`, `0018_mcp_documents`, `0019_requests`, `0020_mcp_esign`, `0023_board_issues`, `0024_mcp_delete_contact`)
+## AI connector (`mcp`, `0007_mcp`, `0015_mcp`, `0017_crm_full_access`, `0018_mcp_documents`, `0019_requests`, `0020_mcp_esign`, `0021_faxes`, `0022_client_emails`, `0023_board_issues`, `0024_mcp_delete_contact`)
 
 **Owner.** Connect an AI assistant (any MCP client) through OAuth: the assistant asks, and the
 owner approves on a consent screen with a second-factor session. The assistant can then search
@@ -193,7 +200,10 @@ create, edit, move with a reason, note, archive and restore cards, and work the 
 them), and handles requests end to end: create,
 send and remind them, add items to one that is out, get the link to its download page, see every open request by whose move it is (the same sections as the
 requests screen), accept answers (accepting the last one closes the request, as in the CRM),
-close a request, and pause its reminders. Every call is audited. When the consent screen gains a
+close a request, and pause its reminders. It can fax a contact's PDF and email one contact, each
+prepared first and sent once after a go-ahead; the email may carry a link to one document, which
+opens a page where the client downloads it once, within 7 days. An address the assistant put on a
+contact gets nothing until the owner confirms it on the record. Every call is audited. When the consent screen gains a
 power, connections approved on the older screen stop working until the owner approves again, and
 an approval given on the older screen can never become a connection. Settings, AI connector lists the
 connections and revokes them. The full tool list is in the README.

@@ -26,7 +26,7 @@ Each domain is a folder, `src/features/<domain>/`, with a `manifest.tsx` that ex
   consent page);
 - workspace routes, workspace tabs, bottom-bar counts and New-menu entries (see below);
 - portal tabs, routes, home cards and profile sections, and the portal frame;
-- public routes (no session: `/sign`, `/invite`, `/start`, `/unsubscribe`, `/esign/verify`,
+- public routes (no session: `/sign`, `/invite`, `/start`, `/unsubscribe`, `/download`, `/esign/verify`,
   the password pages);
 - contact record tabs (with a waiting-count badge), header actions, right-bar panels and
   activity cards;
@@ -137,6 +137,23 @@ the outbox of a live install. A send answers `sent`, `failed` (the provider refu
 retry) or `unknown` (no answer; it may have been accepted, so it is never retried with a new
 idempotency key).
 
+## The fax provider
+
+`_shared/sinch-fax.ts` is the only code that talks to Sinch, and it is absent unless its four
+variables are set. `_shared/fax-send.ts` sends one stored PDF for both the CRM (`crm-fax`) and the
+AI connector: the row in `faxes` is claimed first, Sinch is asked once, and no answer is `unknown`,
+which nothing resends. `fax-sync` settles what was sent, brings in what was received (encrypted
+with `DOCUMENT_ENCRYPTION_KEY`) and deletes Sinch's copy. It polls because Sinch's callbacks are
+unsigned.
+
+## Addresses an AI assistant set
+
+`contacts.email_unconfirmed_since` marks an address the connector wrote. Only the owner clears it
+(`confirm_contact_email`, or a change made in the CRM). Everything the connector or a schedule
+emails to `contacts.email`, and every step of a start link, asks
+`contact_email_unconfirmed(contact_id)` in the database. New code of that kind must ask it too, and
+a new connector function that writes the address must set the mark.
+
 ## Background work: jobs and the job runner
 
 No migration schedules anything. Background work is a row in `public.jobs`, and one scheduled
@@ -149,7 +166,8 @@ tick runs the queue:
 2. `job-runner` claims due jobs with a lease and routes each by its kind
    (`supabase/functions/job-runner/kinds.ts`): `esign:expire_envelopes`,
    `needs:reminder_dispatch` and `portal:daily_digest` post to their functions with the cron
-   secret; `ops:maintenance` calls the server-only retention functions in SQL.
+   secret, as does `fax:sync` every five minutes; `ops:maintenance` calls the server-only
+   retention functions in SQL.
 3. Execution is at least once, so every callee is safe to run twice and treats "nothing to do"
    as success. Results (counts and ids only) are kept 30 days and shown on System, Jobs, where
    the owner can retry a failed job.
@@ -181,6 +199,8 @@ test harness:
 | `0018_mcp_documents` | The AI connector's document and folder tools: upload (checked against the contact's name, 50 a day), move, rename and delete, each audited in the same transaction. A stored object is never deleted. |
 | `0019_requests` | Bank details on a request (only ever encrypted), items added to a request that is out, a request to the contact's spouse or partner, the mark that holds back a spouse address the AI connector set until the owner confirms it, and the audited read behind a request's download page. |
 | `0020_mcp_esign` | Who made an envelope (the owner or the AI connector), which stored document a connector draft came from, the hourly limit on resent links, and the audited functions behind the connector's e-sign tools. |
+| `0021_faxes` | Faxes sent and received, the claims behind one send and one filing, and what the sync settles. |
+| `0022_client_emails` | Emails to one contact prepared with an AI assistant, one-time document links (only the token's hash is stored), and the mark on an address an assistant set, which blocks its emails, requests, reminders and start links until the owner confirms it. |
 | `0023_board_issues` | Issues inside a board card, the owner's setting for how long a card stays in Done, and the AI connector's issue and archive tools. |
 | `0024_mcp_delete_contact` | The check around the AI connector's contact delete: the exact name, the cap of 10 in 24 hours, and the count of what goes. The delete itself is `_shared/contact-delete.ts`, shared with the owner's. |
 

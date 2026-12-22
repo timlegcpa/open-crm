@@ -59,6 +59,9 @@ export const links = {
     withQuery('/esign/new', { contact: opts.contactId, document: opts.documentId }),
   envelope: (id: string) => `/esign/${enc(id)}`,
 
+  // fax
+  faxes: () => '/faxes',
+
   // email
   email: () => '/email',
   /** Compose a group email to these contacts. */
@@ -100,6 +103,8 @@ export const PUBLIC_PATHS = {
   esignVerify: '/esign/verify',
   /** email: one-click unsubscribe */
   unsubscribe: '/unsubscribe',
+  /** documents: a one-time document link sent by email, /download#t=<token> (in the fragment, as for sign) */
+  download: '/download',
   /** requests: a start link for a contact without a portal account, /start/<token> */
   start: '/start',
   /** portal: accept a portal invitation, /invite/<token> */

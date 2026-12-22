@@ -93,6 +93,7 @@ function deps(over: { db?: EsignDb; arm?: Partial<EsignArmDeps>; toolDb?: McpCrm
       receipt: async () => 'failed',
       add: async () => { throw new Error('unexpected'); }, contactDeleted: async () => { throw new Error('unexpected contactDeleted'); }, alert: async () => true,
     },
+    direct: { faxConfigured: false, sendFax: async () => { throw new Error('unexpected sendFax'); }, compose: async () => { throw new Error('unexpected compose'); }, copy: async () => 'failed' },
     esign: createEsignArm({
       db, storage: w.storage, pdf: lazyPdfTools, pages: createPageReader(pageLibraries, () => {}), loadOrg: w.loadOrg,
       sendEmail: async (m) => {

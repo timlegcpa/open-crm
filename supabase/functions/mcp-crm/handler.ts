@@ -21,8 +21,8 @@
 //      for every request: it is what bounds a guessing campaign. A failed authentication is
 //      logged with the caller's address.
 //   5. Every read and every write is audited with source 'mcp', inside the same transaction
-//      (see tools.ts and 0007_mcp.sql). The tools that email a client audit after the
-//      fact, since an email cannot be rolled back, and one of them may act per request.
+//      (see tools.ts and 0007_mcp.sql). The tools that email or fax also audit what the
+//      provider answered, since neither can be rolled back, and one of them may act per request.
 //   6. A request is bounded: 14,500,000 bytes of body (a 10 MB file as base64, for
 //      upload_document), 20 messages per batch, 20 tool calls per request. The body is read
 //      only AFTER the token check, so a caller with no live grant can never make this
@@ -37,6 +37,7 @@ import { checkPublicLimits, type RateLimitOutcome } from '../_shared/rate-limit.
 import { sha256Hex } from '../_shared/crypto.ts';
 import { ACCESS_TOKEN_RE, SCOPE, endpointOf, mcpResourceUrl, protectedResourceMetadataUrl } from '../mcp-oauth/tokens.ts';
 import type { EsignArm } from './esign.ts';
+import type { ClientOutward } from './client-outward.ts';
 import type { RequestOutward } from './outward.ts';
 import type { ReviewSigner } from './review-token.ts';
 import { TOOL_NAMES, callTool, toolCatalog, type PrivilegedOps, type ToolDb, type Vocabulary } from './tools.ts';
@@ -73,6 +74,8 @@ export interface McpCrmDeps {
   outward: RequestOutward;
   /** Drafts, pages, sends, resends and voids of e-signature envelopes, in process (createEsignArm). */
   esign: EsignArm;
+  /** Faxes and emails to one contact (createClientOutward). */
+  direct: ClientOutward;
   /** The wait between audit attempts of an outward act; tests pass a no-op. */
   sleep?: (ms: number) => Promise<void>;
   /** The rate limiter; checkPublicLimits against db when omitted. Tests pass a fake. */
@@ -192,7 +195,7 @@ export function createMcpCrmEndpoints(deps: McpCrmDeps) {
         })());
       const ctx = {
         db: deps.db, privileged: deps.privileged, contactDelete: deps.contactDelete, actor: grant.actor, ip, userAgent, vocabulary, budget: { sends: 0, files: 0 },
-        review: deps.review, outward: deps.outward, esign: deps.esign, log, sleep: deps.sleep, siteUrl: deps.siteUrl,
+        review: deps.review, outward: deps.outward, esign: deps.esign, direct: deps.direct, log, sleep: deps.sleep, siteUrl: deps.siteUrl,
       };
       let toolCalls = 0;
       const responses: unknown[] = [];

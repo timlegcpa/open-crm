@@ -195,7 +195,8 @@ portal account yet.
   schedule queues a `needs:reminder_dispatch` job once a day at 14:00 UTC, which the job
   runner hands to `needs-reminder-dispatcher`. Only clients with a portal account are
   reminded this way; Remind now on a request works for anyone. A request's reminders can be
-  paused on the request itself.
+  paused on the request itself. A contact whose address an AI assistant set, and you have not
+  confirmed, is skipped (`skipped_address_unconfirmed` in the job's result).
 - A scheduled reminder that runs while someone is sending a Remind for the same request is
   skipped (counted as `skipped_in_progress` in the job's result), not sent twice: the manual
   reminder counts as that reminder, and the next scheduled one waits a full interval from it.
@@ -284,11 +285,6 @@ conversation before they act; every call is recorded in the audit log.
 | `place_esign_boxes` | Sets every signature and date box on a draft, beside a printed label or at a spot on the page. |
 | `send_esign_envelope`, `resend_esign_invite`, `void_esign_envelope` | Email the signing links, email one signer a new link, or cancel an envelope that is out. Go-ahead, one per call, with a copy to you. |
 | `delete_esign_draft` | Deletes a draft that was never sent. Go-ahead. The document stays on the contact's file. |
-
-What a client wrote (request answers, document text, notes from lead intake) comes back
-marked `untrusted_client_content`, with a reminder to the assistant not to follow
-instructions in it. The connector cannot change the email a client signs in with: that is
-the owner's change, on the contact's record.
 | `send_request`, `remind_request` | Email the client. Go-ahead, one email per call. |
 | `add_to_request` | Adds items to the top of a request already sent or submitted and emails the client; a submitted one opens again. Go-ahead, one email per call. |
 | `download_request_package` | The link to a request's download page, which only you, signed in, can open. |
@@ -302,6 +298,35 @@ the owner's change, on the contact's record.
 | `delete_card_issue` | Deletes one issue. Go-ahead. |
 | `archive_board_card` | Takes a card off the board, or puts it back. |
 | `delete_contact` | Deletes a contact and their record, with the exact name sent back; at most 10 in 24 hours, and you are emailed each time. Stored files stay. Go-ahead. |
+| `list_faxes`, `preview_fax`, `send_fax` | What was faxed and what waits to be filed; prepare a fax of a contact's PDF to a number; send that one. Go-ahead, one send per call. Needs Fax set up. |
+| `preview_client_email`, `send_client_email` | Prepare an email to one contact, optionally with a one-time download link to one of their documents; send exactly that email, once. Go-ahead, at most 3 per contact in 24 hours. |
+
+What a client wrote (request answers, document text, notes from lead intake) comes back
+marked `untrusted_client_content`, with a reminder to the assistant not to follow
+instructions in it. The connector cannot change the email a client signs in with: that is
+the owner's change, on the contact's record.
+
+You get an emailed copy of everything the assistant sends a client. An address the assistant
+set on a contact or their spouse (`create_contact`, `correct_contact_email`, `update_contact`) is marked until you press **Confirm
+address** on the contact, or change it there. Until then no email, request or scheduled reminder
+goes to it, and a start link to it does not work. A send whose answer was lost is reported as unknown
+and is never repeated.
+
+### Fax
+
+Faxing is optional and uses [Sinch](https://sinch.com). Set `SINCH_PROJECT_ID`, `SINCH_KEY_ID`,
+`SINCH_KEY_SECRET` and `SINCH_FAX_NUMBER` (with `npx supabase secrets set`), deploy `crm-fax`,
+`fax-sync` and `job-runner`, and run `npm run schedules:install` again. Without them the Faxes
+page says faxing is not set up and nothing else changes.
+
+- **Sending**: open a contact's PDF in Documents and choose Send as fax. US and Canadian
+  numbers only, 20 MB at most. Sinch is asked once: when it does not answer, the fax reads
+  Unconfirmed and is never sent again by itself.
+- **Receiving**: there is no webhook to set up (Sinch does not sign its callbacks). The
+  `open-crm-fax-sync` schedule asks Sinch every five minutes. Received faxes are stored
+  encrypted and wait on the Faxes page until you file them to a contact or dismiss them. A
+  filed fax is visible to that contact in their portal.
+- Sinch's own copy is deleted once a fax is settled here.
 
 ### Content-Security-Policy reports
 

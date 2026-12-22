@@ -7,6 +7,7 @@ const DocumentPage = lazyNamed(() => import('./pages'), 'DocumentPage');
 const PortalDocumentsPage = lazyNamed(() => import('./pages'), 'PortalDocumentsPage');
 const DocumentsTab = lazyNamed(() => import('./pages'), 'DocumentsTab');
 const DocumentsCard = lazyNamed(() => import('./pages'), 'DocumentsCard');
+const DownloadPage = lazyNamed(() => import('./public/DownloadPage'), 'DownloadPage');
 const UnreviewedNavBadge = lazyNamed(() => import('./badges'), 'UnreviewedNavBadge');
 const UnreviewedContactBadge = lazyNamed(() => import('./badges'), 'UnreviewedContactBadge');
 const UnreviewedCount = lazyNamed(() => import('./badges'), 'UnreviewedCount');
@@ -21,6 +22,7 @@ export const manifest: FeatureManifest = {
   ],
   // The workstation lays out its own scrolling panes.
   ownerRoutes: [{ path: 'documents/:id', element: <DocumentPage />, handle: BOUNDED_PAGE }],
+  publicRoutes: [{ path: 'download', element: <DownloadPage /> }],
   shellCounts: [{ key: 'to-review', label: 'To review', path: '/documents', order: 20, kind: 'waiting', Count: UnreviewedCount }],
   portalTabs: [{ label: 'Documents', icon: FileText, path: '/portal/documents', order: 20 }],
   // The explorer fills the screen and scrolls inside its own panes.

@@ -114,7 +114,13 @@ const CONFIRMED = [
   'delete_document', 'delete_folder', 'delete_note', 'delete_quote', 'delete_request', 'remind_request', 'send_request', 'update_contact',
   'update_note', 'upload_document',
   'delete_esign_draft', 'resend_esign_invite', 'send_esign_envelope', 'void_esign_envelope',
+  'send_client_email', 'send_fax',
 ];
+/** The tools that send what a preview tool showed (0021, 0022): one budget with OUTWARD. */
+const PREVIEWED = {
+  send_fax: { preview: 'preview_fax', canonical: 'canonicalFax(source, number)', act: 'ctx.direct.sendFax(' },
+  send_client_email: { preview: 'preview_client_email', canonical: 'canonicalClientEmail(email)', act: 'composed.send()' },
+} as const;
 /** The tools that email a client. Each spends the per-request send budget. */
 const OUTWARD = ['add_to_request', 'remind_request', 'send_request'];
 const ACT: Record<string, string> = { add_to_request: 'ctx.outward.add(', remind_request: 'ctx.outward.remind(', send_request: 'ctx.outward.send(' };
@@ -133,7 +139,7 @@ const confirming = Object.keys(required).filter((n) => required[n].includes('con
 
 describe('the destructive tool contract', () => {
   it('finds every tool and the guarded ones (the parser still works)', () => {
-    expect(Object.keys(required)).toHaveLength(55);
+    expect(Object.keys(required)).toHaveLength(60);
     expect(Object.keys(bodies).sort()).toEqual(Object.keys(required).sort());
     expect(destructive.sort()).toEqual(['delete_card_issue', 'delete_contact', 'delete_document', 'delete_esign_draft', 'delete_folder', 'delete_note', 'delete_quote', 'delete_request']);
     for (const tool of destructive) expect(CONFIRMED).toContain(tool);
@@ -234,6 +240,33 @@ describe('the destructive tool contract', () => {
     expect(at('ctx.budget.sends++')).toBeLessThan(at(ACT[tool]));
     // The attempt row is written, and checked, before anything goes out.
     expect(at(`if (!(await attemptRow(ctx, 'mcp_${tool}'`)).toBeLessThan(at(ACT[tool]));
+  });
+
+  it.each(Object.entries(PREVIEWED))('%s sends only what its preview showed, once, on the shared budget, recording every refusal', (tool, { preview, canonical, act }) => {
+    const body = bodies[tool];
+    const at = (needle: string) => {
+      const i = body.indexOf(needle);
+      expect(i, needle).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    expect(afterRefuse(body).startsWith('if (ctx.budget.sends >= MAX_SENDS_PER_REQUEST)')).toBe(true);
+    expect(required[tool]).toEqual(expect.arrayContaining(['contact_id', 'review_token', 'confirmed_with_user']));
+    expect(body).toContain(`reviewToken(args.review_token, '${preview}')`);
+    expect(at(canonical)).toBeLessThan(at('ctx.budget.sends++'));
+    expect(at('args.confirmed_with_user !== true')).toBeLessThan(at('ctx.budget.sends++'));
+    expect(at('ctx.budget.sends++')).toBeLessThan(at(act));
+    expect(body.split(act)).toHaveLength(2);
+    expect(body).toContain(`refused(ctx, 'mcp_${tool}', reason, args, message)`);
+    expect(body.slice(0, at('ctx.budget.sends++')).replace(/^\{\s*/, '')).not.toMatch(/return toolError\(/);
+    expect(body).toContain(`auditDelegated(ctx, 'mcp_${tool}'`);
+    // The token is minted by the preview and nowhere else.
+    expect(Object.keys(bodies).filter((n) => bodies[n].includes('review.mint(') && bodies[n].includes(canonical))).toEqual([preview]);
+  });
+
+  it('send_client_email claims the stored row before it asks the mail provider', () => {
+    const body = bodies.send_client_email;
+    expect(body.indexOf("rpc('mcp_claim_client_email'")).toBeLessThan(body.indexOf("claim.outcome !== 'claimed'"));
+    expect(body.indexOf("claim.outcome !== 'claimed'")).toBeLessThan(body.indexOf('composed.send()'));
   });
 
   it.each(REFUSING)('%s records its refusals under its own action, never returning a bare tool error', (tool) => {
@@ -390,7 +423,8 @@ describe('the tool annotations', () => {
   it('only the reads are read-only', () => {
     expect(TOOLS.filter((t) => hints[t.name]?.readOnlyHint === true).map((t) => t.name).sort()).toEqual([
       'download_request_package', 'get_contact', 'get_esign_envelope', 'list_board', 'list_card_issues', 'list_documents', 'list_esign_envelopes', 'list_esign_templates',
-      'list_open_requests', 'list_requests', 'read_document_text', 'read_request_answers', 'search_contacts', 'view_esign_page',
+      'list_faxes',
+      'list_open_requests', 'list_requests', 'preview_fax', 'read_document_text', 'read_request_answers', 'search_contacts', 'view_esign_page',
     ]);
   });
 
@@ -411,7 +445,7 @@ describe('the tool annotations', () => {
   });
 
   it('an email to a client is never marked idempotent: a retry is a second email', () => {
-    for (const tool of [...OUTWARD, ...Object.keys(ESIGN_OUTWARD)]) expect([tool, hints[tool]?.idempotentHint]).toEqual([tool, false]);
+    for (const tool of [...OUTWARD, ...Object.keys(ESIGN_OUTWARD), ...Object.keys(PREVIEWED)]) expect([tool, hints[tool]?.idempotentHint]).toEqual([tool, false]);
   });
 });
 

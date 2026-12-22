@@ -429,6 +429,7 @@ enabled = true
 #   - job-runner and send-portal-digest take the cron secret (or the owner's session);
 #   - csp-report is a browser's reporting endpoint;
 #   - email-unsubscribe is opened from a link in an email;
+#   - document-link serves the page behind a one-time document link in an email;
 #   - validate-portal-invite and accept-portal-invite are reached from an invitation link,
 #     before the client has an account;
 #   - lead-intake takes its own API key from another server;
@@ -451,6 +452,9 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.email-unsubscribe]
+verify_jwt = false
+
+[functions.document-link]
 verify_jwt = false
 
 [functions.send-portal-digest]
@@ -505,6 +509,10 @@ verify_jwt = false
 verify_jwt = false
 
 [functions.esign-expire-envelopes]
+verify_jwt = false
+
+# fax-sync takes the cron secret (or the owner's session).
+[functions.fax-sync]
 verify_jwt = false
 
 # The six signature fonts finalize stamps typed signatures with. They deploy with the

@@ -119,8 +119,8 @@ export interface NeedsSendStore {
   recipientHasLogin(contactId: string, recipient: NeedsListRow['recipient']): Promise<boolean>;
   /**
    * needs_issue_start_link, for the contact and address the caller read: the new link's
-   * id, or why none was issued (the list now belongs to another contact, or the address
-   * is no longer the contact's).
+   * id, or why none was issued (the list now belongs to another contact, the address
+   * is no longer the contact's, or the owner has not confirmed it).
    */
   issueStartLink(input: {
     listId: string;
@@ -175,7 +175,7 @@ const NO_EMAIL: Record<NeedsListRow['recipient'], string> = {
   spouse: 'This contact has no email address for a spouse or partner.',
 };
 
-const UNCONFIRMED = 'An AI assistant set the address this goes to. Confirm it on the contact first, then try again.';
+const UNCONFIRMED = 'An AI assistant set the address this goes to. Open the contact, check the address and press Confirm address, then try again.';
 
 /** What the owner's Add items asks for. The items themselves are the database's to judge. */
 function addition(raw: unknown): { items: unknown[]; content_version: number } {
@@ -187,14 +187,14 @@ function addition(raw: unknown): { items: unknown[]; content_version: number } {
   return { items: v.items, content_version: v.content_version as number };
 }
 
-/** Where the email points: the portal, or a fresh start link; null when the list or address moved. */
+/** Where the email points: the portal, or a fresh start link; else why there is none (the list or address moved, or is unconfirmed). */
 async function destination(
   store: NeedsSendStore,
   siteUrl: string,
   list: NeedsListRow,
   email: string,
   actorId: string | null,
-): Promise<{ url: string; startLinkId: string | null } | null> {
+): Promise<{ url: string; startLinkId: string | null } | { refused: 'changed' | 'address_unconfirmed' }> {
   if (await store.recipientHasLogin(list.contact_id, list.recipient)) {
     return { url: portalRequestUrl(siteUrl, list.id), startLinkId: null };
   }
@@ -208,7 +208,7 @@ async function destination(
     expiresAt: startLinkExpiry(now),
     actorId,
   });
-  if ('refused' in issued) return null;
+  if ('refused' in issued) return { refused: issued.refused === 'address_unconfirmed' ? 'address_unconfirmed' : 'changed' };
   return { url: startLinkUrl(siteUrl, token), startLinkId: issued.id };
 }
 
@@ -275,6 +275,7 @@ export async function remindList(
   const email = contact?.email?.trim().toLowerCase() ?? '';
   if (!email || !isValidEmail(email)) return { status: 'no_email' };
   if (reviewed && reviewed.email.trim().toLowerCase() !== email) return { status: 'changed' };
+  // Before the claim, so a reminder that may not go never touches the count or the stamp.
   if (await store.recipientUnconfirmed(list.id)) return { status: 'address_unconfirmed' };
   if (reviewed?.recheck && !(await reviewed.recheck())) return { status: 'changed' };
 
@@ -295,17 +296,18 @@ export async function remindList(
   let result: SendResult;
   try {
     const target = await destination(store, siteUrl, list, email, actorId);
-    if (!target) {
+    if ('refused' in target) {
       await giveBack();
-      return { status: 'changed' };
+      return { status: target.refused };
     }
     startLinkId = target.startLinkId;
     // The address may have been corrected while the destination was worked out: never
     // remind an address the contact no longer has.
-    if ((await store.recipientCurrent(list.id, { contactId: list.contact_id, email })) !== 'ok') {
+    const recipient = await store.recipientCurrent(list.id, { contactId: list.contact_id, email });
+    if (recipient !== 'ok') {
       await expireQuietly(store, startLinkId, log);
       await giveBack();
-      return { status: 'changed' };
+      return { status: recipient === 'address_unconfirmed' ? recipient : 'changed' };
     }
     const org = await store.loadOrg();
     const { subject, content } = requestReminderEmail({
@@ -368,7 +370,7 @@ export async function sendList(
   if (await store.recipientUnconfirmed(list.id)) return { status: 'address_unconfirmed' };
 
   const target = await destination(store, siteUrl, list, email, actorId);
-  if (!target) return { status: 'changed' };
+  if ('refused' in target) return { status: target.refused };
   const { url, startLinkId } = target;
   const outcome = await store.sendList(list.id, reviewed?.version ?? list.content_version, { contactId: list.contact_id, email });
   if (outcome !== 'sent') {
@@ -432,7 +434,7 @@ export async function addItemsToList<Refused extends string = never>(
   try {
     const target = await destination(store, siteUrl, list, email, actorId);
     // The request or the address moved since: the items are there, and nobody is emailed.
-    if (target) {
+    if (!('refused' in target)) {
       startLinkId = target.startLinkId;
       const org = await store.loadOrg();
       const { subject, content } = requestItemsAddedEmail({

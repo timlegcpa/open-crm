@@ -3,9 +3,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
 import {
   addContactEmail,
+  confirmContactEmail,
   confirmContactSpouseEmail,
   deleteContactEmail,
   EMAIL_LABELS,
+  getUnconfirmedEmail,
   getUnconfirmedSpouseEmail,
   listContactEmails,
   setDefaultContactEmail,
@@ -67,6 +69,11 @@ export function ContactEmailsManager({ contactId, kind: onlyKind }: { contactId:
     queryFn: () => listContactEmails(contactId),
   });
   const access = useQuery({ queryKey: portalKeys.access(contactId), queryFn: () => getPortalAccess(contactId) });
+  const unconfirmed = useQuery({
+    queryKey: queryKeys.contactEmails.unconfirmed(contactId),
+    queryFn: () => getUnconfirmedEmail(contactId),
+    enabled: onlyKind !== 'spouse',
+  });
   const unconfirmedSpouse = useQuery({
     queryKey: queryKeys.contactEmails.unconfirmedSpouse(contactId),
     queryFn: () => getUnconfirmedSpouseEmail(contactId),
@@ -100,9 +107,9 @@ export function ContactEmailsManager({ contactId, kind: onlyKind }: { contactId:
     onSettled: refresh,
   });
 
-  const confirmSpouse = (address: string) =>
+  const confirmAddress = (confirm: (contactId: string, email: string) => Promise<boolean>, address: string) =>
     run.mutate(async () => {
-      if (!(await confirmContactSpouseEmail(contactId, address))) throw new Error('The address changed meanwhile, so it was not confirmed. Check it again.');
+      if (!(await confirm(contactId, address))) throw new Error('The address changed meanwhile, so it was not confirmed. Check it again.');
     });
 
   if (emails.isPending) return <p className="text-sm text-muted-foreground">Loading emails...</p>;
@@ -118,12 +125,22 @@ export function ContactEmailsManager({ contactId, kind: onlyKind }: { contactId:
           Could not check which addresses sign in to the portal, so addresses cannot be edited right now: {getErrorMessage(access.error)}
         </p>
       )}
+      {onlyKind !== 'spouse' && unconfirmed.data && (
+        <div className="flex flex-col items-start gap-1.5 rounded-md border border-border bg-muted px-3 py-2 text-[13px]">
+          <p>
+            An AI assistant set the address <span className="font-medium [overflow-wrap:anywhere]">{unconfirmed.data}</span>. Your assistant and scheduled reminders send nothing there, and a start link will not work, until you confirm it is right.
+          </p>
+          <Button size="xs" variant="outline" disabled={run.isPending} onClick={() => confirmAddress(confirmContactEmail, unconfirmed.data as string)}>
+            Confirm address
+          </Button>
+        </div>
+      )}
       {onlyKind !== 'primary' && unconfirmedSpouse.data && (
         <div className="flex flex-col items-start gap-1.5 rounded-md border border-border bg-muted px-3 py-2 text-[13px]">
           <p>
-            An AI assistant set the spouse address <span className="font-medium [overflow-wrap:anywhere]">{unconfirmedSpouse.data}</span>. No request can go there until you confirm it is right.
+            An AI assistant set the spouse address <span className="font-medium [overflow-wrap:anywhere]">{unconfirmedSpouse.data}</span>. No request can go there, and a start link will not work, until you confirm it is right.
           </p>
-          <Button size="xs" variant="outline" disabled={run.isPending} onClick={() => confirmSpouse(unconfirmedSpouse.data as string)}>
+          <Button size="xs" variant="outline" disabled={run.isPending} onClick={() => confirmAddress(confirmContactSpouseEmail, unconfirmedSpouse.data as string)}>
             Confirm address
           </Button>
         </div>

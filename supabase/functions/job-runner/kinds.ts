@@ -35,6 +35,7 @@ export const JOB_ROUTES = {
   'esign:expire_envelopes': { kind: 'function', name: 'esign-expire-envelopes', payload: {} },
   'needs:reminder_dispatch': { kind: 'function', name: 'needs-reminder-dispatcher', payload: {} },
   'portal:daily_digest': { kind: 'function', name: 'send-portal-digest', payload: {} },
+  'fax:sync': { kind: 'function', name: 'fax-sync', payload: {} },
   'ops:maintenance': {
     kind: 'sql',
     functions: ['cleanup_core_operational_rows', 'cleanup_aged_audit_logs', 'cleanup_aged_client_activity', 'cleanup_read_client_messages', 'auto_archive_done_work_items', 'cleanup_stale_start_links'],
