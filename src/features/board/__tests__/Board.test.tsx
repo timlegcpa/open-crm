@@ -184,6 +184,16 @@ describe('the note composer', () => {
     expect(note().value).toBe('Draft for b');
   });
 
+  it('a draft typed for one card is never shown under another', () => {
+    const { open } = renderBoard('a');
+    type('Meant for a');
+    fireEvent.change(screen.getByLabelText('New issue'), { target: { value: 'Issue for a' } });
+    open('b');
+    expect(screen.getByRole('dialog', { name: 'Card b' })).toBeInTheDocument();
+    expect(note().value).toBe('');
+    expect(screen.getByLabelText('New issue')).toHaveValue('');
+  });
+
   it('a slow save leaves a newer draft on the same card alone', async () => {
     const save = deferred();
     h.addNote.mockReturnValue(save.promise);

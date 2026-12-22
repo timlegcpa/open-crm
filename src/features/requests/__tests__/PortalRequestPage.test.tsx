@@ -2,7 +2,7 @@
 // box, only when it changed; an empty sensitive box never erases a stored answer; Submit
 // waits for every required item and every save in flight; View as client changes nothing.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { RequestItem, RequestWithItems } from '../lib/requests';
@@ -13,6 +13,8 @@ const LIST = '00000000-0000-4000-8000-0000000000aa';
 const h = vi.hoisted(() => ({
   request: null as unknown,
   viewing: false,
+  uploads: [] as string[],
+  toastError: vi.fn(),
   saves: [] as Array<{ action: string; args: unknown[] }>,
   /** When set, each answer save waits until the test lets it go (in the order made). */
   hold: false,
@@ -24,13 +26,17 @@ vi.mock('@/features/portal/api', () => ({
   getMyContact: async () => null,
   portalKeys: { myContact: () => ['portal', 'my-contact'] },
 }));
+vi.mock('@/components/ui/sonner', () => ({ toast: { success: vi.fn(), error: h.toastError } }));
 vi.mock('../portalApi', () => ({
   CONFIRM_FIELDS: ['first_name'],
   getMyRequest: async () => h.request,
   listMyRequests: async () => [],
   subscribeToMyRequests: () => () => {},
   ensureRequestFolder: async () => {},
-  uploadToItem: async () => 'linked',
+  uploadToItem: async ({ file }: { file: File }) => {
+    h.uploads.push(file.name);
+    return 'linked';
+  },
   saveContactDetails: async () => 'saved',
   saveAnswer: async (...args: unknown[]) => {
     h.saves.push({ action: 'save_answer', args });
@@ -79,6 +85,8 @@ function renderPage() {
 
 beforeEach(() => {
   h.saves = [];
+  h.uploads = [];
+  h.toastError.mockReset();
   h.viewing = false;
   h.hold = false;
   h.release = [];
@@ -176,5 +184,44 @@ describe('the portal request page', () => {
     expect(await screen.findByText(/You submitted this request/)).toBeTruthy();
     expect(((await screen.findByRole('textbox', { name: 'Item q1' })) as HTMLTextAreaElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'Submit' })).toBeNull();
+  });
+
+  it('checks each file in the browser first, and uploads only the ones that pass', async () => {
+    h.request = request([item('d1', { kind: 'document' })]);
+    renderPage();
+    await screen.findByRole('button', { name: 'Upload a file' });
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(['<html>'], 'fake.pdf', { type: 'application/pdf' }),
+          new File(['MZ'], 'run.exe', { type: 'application/x-msdownload' }),
+          new File(['%PDF-1.7\n'], 'Lease.pdf', { type: 'application/pdf' }),
+        ],
+      },
+    });
+    await waitFor(() => expect(h.uploads).toEqual(['Lease.pdf']));
+    expect(h.toastError.mock.calls.map(([m]) => m)).toEqual([
+      'fake.pdf was not uploaded: the content does not match its type.',
+      'run.exe was not uploaded: unsupported file type.',
+    ]);
+    // No provider key in this build: no button for one.
+    expect(screen.queryByRole('button', { name: /Dropbox|Google/ })).toBeNull();
+  });
+
+  it('offers a cloud drive only while the request can be answered', async () => {
+    vi.stubEnv('VITE_DROPBOX_APP_KEY', 'example');
+    try {
+      h.request = request([item('d1', { kind: 'document' })]);
+      renderPage();
+      expect(await screen.findByRole('button', { name: 'From Dropbox' })).toBeTruthy();
+      cleanup();
+      h.request = request([item('d1', { kind: 'document' })], { status: 'submitted' });
+      renderPage();
+      expect(await screen.findByText(/You submitted this request/)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'From Dropbox' })).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

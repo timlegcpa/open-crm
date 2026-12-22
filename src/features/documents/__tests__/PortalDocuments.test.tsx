@@ -156,6 +156,30 @@ describe('uploads', () => {
   });
 });
 
+describe('from a cloud drive', () => {
+  it('a picked file meets the same checks, and lands in the folder that was open at the click', async () => {
+    vi.stubEnv('VITE_DROPBOX_APP_KEY', 'example');
+    let pick!: (files: unknown[]) => void;
+    vi.stubGlobal('Dropbox', { choose: (o: { success: typeof pick }) => { pick = o.success; } });
+    vi.stubGlobal('fetch', async (url: string) => new Response(url.endsWith('good') ? '%PDF-1.7\n' : '<html>'));
+    try {
+      await open();
+      fireEvent.click(await tree().findByRole('button', { name: 'Receipts' }));
+      await screen.findByRole('heading', { name: 'Receipts' });
+      fireEvent.click(screen.getByRole('button', { name: 'From Dropbox' }));
+      await waitFor(() => expect(pick).toBeDefined());
+      fireEvent.click(tree().getByRole('button', { name: 'All documents' }));
+      pick(['good', 'bad'].map((n) => ({ name: `${n}.pdf`, bytes: 9, link: `https://uc0.dl.dropboxusercontent.com/${n}` })));
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('1 file uploaded, 1 not uploaded'));
+      expect(h.upload.mock.calls.map(([i]) => [i.file.name, i.folderPath, i.heldBy])).toEqual([['good.pdf', '/Receipts/', 'client']]);
+      expect(screen.getByText('Not uploaded: the content does not match its type.')).toBeInTheDocument();
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe('on a phone', () => {
   it('has no panes: folders open in a sheet, a row keeps its actions in a menu, a document fills the screen', async () => {
     h.width = 360;

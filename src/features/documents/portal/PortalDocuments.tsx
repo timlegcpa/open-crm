@@ -20,6 +20,7 @@ import {
   listAllFolders, listDocumentsAtPath, listFoldersAtPath, listSharedWithMe, moveDocument,
   previewDocument, purgeFolder, renameDocument, renameFolder, uploadDocument,
 } from '../api';
+import { CloudPickButtons } from '../cloud/CloudPickButtons';
 import { runBulk, type BulkResult } from '../lib/bulkRun';
 import { childPath } from '../lib/folderPath';
 import { ALLOWED_TYPES, validateName, validateUploadFiles } from '../lib/documentNames';
@@ -767,6 +768,8 @@ export default function PortalDocuments() {
           aria-label="Choose files to upload"
           onChange={handleFileInputChange}
         />
+
+        <CloudPickButtons onFiles={receiveFiles} />
 
         <UploadPanel queue={uploadQueue} onRetry={retryUpload} onDismiss={() => setUploadQueue([])} />
 

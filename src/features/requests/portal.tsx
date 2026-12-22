@@ -9,6 +9,8 @@ import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/components/ui/sonner';
 import { Textarea } from '@/components/ui/textarea';
+import { CloudPickButtons } from '@/features/documents/cloud/CloudPickButtons';
+import { validateUploadFiles } from '@/features/documents/lib/documentNames';
 import { links } from '@/features/links';
 import { getMyContact, portalKeys } from '@/features/portal/api';
 import { useAuth } from '@/lib/auth';
@@ -403,10 +405,14 @@ function DocumentField({
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(0);
-  const onFiles = async (files: FileList | null) => {
-    const list = Array.from(files ?? []);
+  // Every file comes through here, picked from the device or from a cloud drive, and meets
+  // the same checks as on the Documents page. The server runs them again.
+  const onFiles = async (picked: File[]) => {
     if (input.current) input.current.value = '';
-    for (const file of list) {
+    const { accepted, rejected } = await validateUploadFiles(picked);
+    for (const r of rejected) toast.error(`${r.file.name} was not uploaded: ${r.reason}.`);
+    if (accepted.length === 0) return;
+    for (const file of accepted) {
       setUploading((n) => n + 1);
       try {
         await upload(file);
@@ -440,13 +446,14 @@ function DocumentField({
             multiple
             className="sr-only"
             aria-labelledby={labelId}
-            onChange={(e) => void onFiles(e.target.files)}
+            onChange={(e) => void onFiles(Array.from(e.target.files ?? []))}
             tabIndex={-1}
           />
           <Button size="sm" variant="outline" onClick={() => input.current?.click()} disabled={uploading > 0}>
             {uploading > 0 ? <Loader2 className="animate-spin" aria-hidden /> : <Upload aria-hidden />}
             {uploading > 0 ? 'Uploading...' : files.length > 0 ? 'Upload another file' : 'Upload a file'}
           </Button>
+          <CloudPickButtons className="mt-2" onFiles={(picked) => void onFiles(picked)} disabled={uploading > 0} />
         </div>
       )}
     </div>

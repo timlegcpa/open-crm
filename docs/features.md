@@ -85,8 +85,12 @@ owner, uploaded by the client). Upload, preview (PDF, images, Office documents),
 rename, move, and mark as reviewed; unreviewed client uploads show as a count in the nav and on
 the contact.
 
-**Client.** See what the owner shared and upload files. Every upload has its bytes checked
-against its type and is encrypted before it is stored.
+**Client.** An explorer that fills the screen: a folder tree, the open folder and a preview, side
+by side in panes that resize by mouse or keyboard, and one pane at a time on a phone. See what
+the owner shared; upload files (with each one's progress and result), and make folders, rename,
+move and delete among their own. If the owner sets it up, files can come straight from Dropbox
+or Google Drive. Every upload has its bytes checked against its type and is encrypted before it
+is stored.
 
 ## Secure messages (`messages`, `0004_messages`)
 
@@ -129,12 +133,14 @@ to every party.
 typed or drawn signature, or decline. **Anyone** holding an executed copy can check it at
 `/esign/verify`.
 
-## Work board (`board`, `0008_board`)
+## Work board (`board`, `0008_board`, `0023_board_issues`)
 
 **Owner.** A Kanban board of work items (to do, waiting, in progress, done; lanes and types are
 data in the database, not code), each with a type, priority, optional due date and optional contact. Moving a card
-asks for a reason and records it; notes and moves make up the card's history. Done cards
-archive after 14 days and can be restored.
+asks for a reason and records it; notes and moves make up the card's history. A card
+opens in a panel beside the board, where it can be broken into issues (title, status, priority,
+due date, notes); the card shows how many are done. Done cards archive by themselves after a
+number of days you set under Settings, Board (14 until you change it), and can be restored.
 
 ## Group email (`email`, `0010_email`)
 
@@ -150,7 +156,7 @@ the address is then never sent group email again.
 **Owner.** Leads and won clients by month and by source, monthly targets, ad spend with cost
 per lead and cost per acquisition, and recurring revenue from accepted quotes.
 
-## AI connector (`mcp`, `0007_mcp`, `0015_mcp`, `0017_crm_full_access`)
+## AI connector (`mcp`, `0007_mcp`, `0015_mcp`, `0017_crm_full_access`, `0023_board_issues`, `0024_mcp_delete_contact`)
 
 **Owner.** Connect an AI assistant (any MCP client) through OAuth: the assistant asks, and the
 owner approves on a consent screen with a second-factor session. The assistant can then search
@@ -164,9 +170,12 @@ they are). It reads a contact's request answers (sensitive answers decrypted on 
 lists a contact's documents and reads a stored plain-text or CSV document; it cannot open a
 PDF, an image or a spreadsheet. What a client wrote (answers, document text, lead-intake
 notes) comes back marked as untrusted client content, so the assistant treats it as data and
-never as instructions. It cannot change the email a client signs in with: only the owner
+never as instructions. It can delete a contact, on your go-ahead and with the contact's exact name
+sent back: at most 10 in 24 hours, through the same steps as your own delete, with an email to
+you each time. Stored files are never deleted. It cannot change the email a client signs in with: only the owner
 does that, from the record. It works the board (list,
-create, edit, move with a reason, and note cards), and handles requests end to end: create,
+create, edit, move with a reason, note, archive and restore cards, and work the issues inside
+them), and handles requests end to end: create,
 send and remind them, see every open request by whose move it is (the same sections as the
 requests screen), accept answers (accepting the last one closes the request, as in the CRM),
 close a request, and pause its reminders. Every call is audited. When the consent screen gains a
