@@ -163,6 +163,16 @@ describe('a spouse address an AI assistant set', () => {
 });
 
 describe('an address an AI assistant set', () => {
+  it('says so on its row, also when another address is the default', async () => {
+    fake.state.tables.contact_emails = [
+      email('e1', 'ada@example.com', { is_default: true, unconfirmed_since: null }),
+      email('e2', 'planted@example.com', { unconfirmed_since: '2026-10-01T00:00:00Z' }),
+    ];
+    render(<ContactEmailsManager contactId={ADA} kind="primary" />, { wrapper });
+    expect(await rowOf('planted@example.com')).toHaveTextContent('Not confirmed');
+    expect(await rowOf('ada@example.com')).not.toHaveTextContent('Not confirmed');
+  });
+
   it('is confirmed as shown; nothing is offered while there is no mark, or among the spouse addresses', async () => {
     const { unmount } = render(<ContactEmailsManager contactId={ADA} kind="primary" />, { wrapper });
     await rowOf('ada@example.com');

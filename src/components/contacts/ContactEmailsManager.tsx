@@ -301,6 +301,11 @@ function EmailRow({
       <span>{row.email}</span>
       <Badge variant="secondary">{LABEL_TEXT[row.label]}</Badge>
       {signIn && <Badge variant="outline">Portal sign-in</Badge>}
+      {row.unconfirmed_since && (
+        <Badge variant="outline" title="An AI assistant or a lead form set this address. If it is right, make it the default, or remove it and add it yourself.">
+          Not confirmed
+        </Badge>
+      )}
       {row.is_default ? (
         <Badge>Default</Badge>
       ) : (

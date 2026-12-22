@@ -13,12 +13,14 @@ export interface ContactEmail {
   label: EmailLabel;
   is_default: boolean;
   created_at: string;
+  /** When an AI assistant or a lead form put it here; null once the owner vouched for it. */
+  unconfirmed_since?: string | null;
 }
 
 export async function listContactEmails(contactId: string): Promise<ContactEmail[]> {
   const { data, error } = await getSupabase()
     .from('contact_emails')
-    .select('id, contact_id, kind, email, label, is_default, created_at')
+    .select('id, contact_id, kind, email, label, is_default, created_at, unconfirmed_since')
     .eq('contact_id', contactId)
     .order('created_at', { ascending: true });
   if (error) throw error;

@@ -321,7 +321,16 @@ describe('an address the assistant set', () => {
       const created = await old('created', 'mcp_create_contact', { fields: ['email', 'first_name'] });
       const spouse = await old('spouse', 'mcp_update_contact', { fields: ['spouse_email'], outcome: 'updated' });
       const phone = await old('phone', 'mcp_update_contact', { fields: ['phone'], outcome: 'updated' });
+      // Open invitations: to a lead the owner invited, to a planted address, and to one the owner set.
+      const invited = async (name: string, source: string, planted: boolean) => {
+        const id = (await tx.query<{ id: string }>(`INSERT INTO public.contacts (first_name, email, source) VALUES ($1, $1 || '@invited.test', $2) RETURNING id`, [name, source])).rows[0].id;
+        if (planted) await tx.query(`INSERT INTO public.audit_logs (user_id, action, details) VALUES ($1, 'mcp_correct_contact_email', $2)`, [OWNER_ID, JSON.stringify({ contact_id: id, had_previous: true })]);
+        await tx.query(`SELECT public.create_portal_invitation($1, $2, $3, now() + interval '7 days', NULL)`, [id, `${name}@invited.test`, `h-${name}`]);
+        return async () => (await tx.query<{ status: string }>(`SELECT status FROM public.portal_invitations WHERE contact_id = $1`, [id])).rows[0].status;
+      };
+      const [aLead, aPlanted, anOwn] = [await invited('lead', 'lead_intake', false), await invited('planted', 'other', true), await invited('own', 'other', false)];
       await tx.exec(upgrade);
+      expect([await aLead(), await aPlanted(), await anOwn()]).toEqual(['pending', 'revoked', 'pending']);
       expect([await corrected(), await refused(), await created(), await spouse(), await phone()]).toEqual([
         [true, true, false], [false, false, false], [true, true, false], [false, false, true], [false, false, false]]);
       expect([await rowMark(tx, 'mine@example.test'), await rowMark(tx, 'early@example.test'), await rowMark(tx, 'old-lead@example.test', lead)]).toEqual([true, true, true]);

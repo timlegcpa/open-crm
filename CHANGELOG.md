@@ -32,7 +32,8 @@
   under 1.0, including those who sign in to the portal: check each address before you confirm
   it, and look at who has access to that contact's portal.
 - **The same holds for an address that came in through lead intake**, since anyone can fill in a
-  form. Leads you already have are marked by the upgrade too, unless they sign in to the portal.
+  form. Leads you already have are marked by the upgrade too, unless you invited them to the
+  portal. The upgrade withdraws open portal invitations to a marked address.
 - An assistant can fax only the numbers you have faxed yourself or allowed on the Faxes page.
 - Word and Excel uploads with macros, passwords, or content linked or embedded in ways known to
   carry attacks are refused. Clients see a message asking for a plain copy or a PDF.
@@ -53,6 +54,17 @@ npm run build
 
 Publish the new `dist/` as you did before. Then **connect your assistant again**: it can do more
 than you approved, so the old connection stops working.
+
+Some contacts may be waiting for you to press Confirm address. Until you do, they get no
+requests, reminders or envelopes. To list them, run this in the Supabase SQL editor:
+
+```sql
+SELECT full_name, email, email_unconfirmed_since IS NOT NULL AS confirm_email,
+       spouse_email, spouse_email_unconfirmed_since IS NOT NULL AS confirm_spouse_email
+  FROM public.contacts
+ WHERE email_unconfirmed_since IS NOT NULL OR spouse_email_unconfirmed_since IS NOT NULL
+ ORDER BY full_name;
+```
 
 Fax, the virus scan, Dropbox and Google Drive stay off until you add their settings
 ([Configuration](docs/configuration.md)).

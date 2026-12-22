@@ -310,10 +310,10 @@ BEGIN
 END;
 $$;
 
--- Leads already here. One who signs in to the portal was invited by the owner, so theirs stands.
+-- Leads already here. One the owner has invited, whether or not they accepted yet, stands.
 UPDATE public.contacts c SET email_unconfirmed_since = now()
  WHERE c.source = 'lead_intake' AND c.email IS NOT NULL AND c.email_unconfirmed_since IS NULL
-   AND NOT EXISTS (SELECT 1 FROM public.client_portal_accounts a WHERE a.contact_id = c.id AND a.status = 'active');
+   AND NOT EXISTS (SELECT 1 FROM public.client_portal_accounts a WHERE a.contact_id = c.id AND a.status IN ('invited', 'active'));
 
 -- Addresses the connector set before there was a mark, from its audit rows: a refused call has
 -- an outcome other than 'updated'. A portal sign-in does not clear these: before the mark, a
