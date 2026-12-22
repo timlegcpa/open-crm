@@ -7,9 +7,11 @@
 // the package) for the pixels. All three run in the Supabase edge runtime.
 //
 // The PDF is a client's own bytes. What bounds it: one page is lifted into its own file
-// before anything reads or draws it, a page over MAX_PIXELS is never drawn, a finished
-// picture over MAX_PICTURE_BYTES is not returned, and the words are capped. The picture is
-// a convenience: when it cannot be made, the words and boxes still come back and the
+// before anything reads or draws it, a page over MAX_PIXELS is never drawn (by either
+// library's reading of its size), a finished picture over MAX_PICTURE_BYTES is not
+// returned, and the text is read only as far as MAX_TEXT_ITEMS. What is left, such as
+// millions of drawing instructions with no text among them, is bounded by the platform's
+// CPU limit, which ends that one call. The picture is a convenience: when it cannot be made, the words and boxes still come back and the
 // caller is told there is no picture.
 
 import type * as PdfLib from 'pdf-lib';
@@ -21,20 +23,26 @@ export const MAX_PIXELS = 4_000_000;
 export const MAX_PICTURE_BYTES = 3_000_000;
 export const MAX_WORDS = 1500;
 const MAX_WORD_LENGTH = 200;
+/** Runs of text read from a page before giving up on the rest. A dense page set letter by letter has about 6,000. */
+export const MAX_TEXT_ITEMS = 10_000;
+/** How far the drawn size may be from the frame: the renderer rounds down to whole points, then to whole pixels. */
+const SIZE_SLACK = PICTURE_SCALE + 1.5;
 
 /** What this module uses of unpdf's document proxy. */
 interface TextDocument {
   getPage(n: number): Promise<{
     getViewport(o: { scale: number }): { width: number; height: number; transform: number[] };
-    getTextContent(): Promise<{ items: unknown[] }>;
+    /** Read in small pieces: the page is parsed only as far as someone keeps reading. */
+    streamTextContent(): ReadableStream<{ items: unknown[] }>;
   }>;
   loadingTask: { destroy(): Promise<void> };
 }
 
 export interface PageLibraries {
-  pdfLib(): Promise<Pick<typeof PdfLib, 'PDFDocument' | 'StandardFonts' | 'rgb' | 'degrees'>>;
+  pdfLib(): Promise<Pick<typeof PdfLib, 'PDFDocument' | 'PDFName' | 'StandardFonts' | 'rgb' | 'degrees'>>;
   openText(bytes: Uint8Array): Promise<TextDocument>;
-  /** A one-page PDF's pixels at PICTURE_SCALE, four bytes each (red, green, blue, alpha). */
+  /** A one-page PDF's pixels at PICTURE_SCALE, four bytes each (red, green, blue, alpha). Throws, before it allocates any, when
+   * its own reading of the page's size is over MAX_PIXELS or not a size at all. */
   draw(bytes: Uint8Array, scale: number): Promise<{ width: number; height: number; data: Uint8Array }>;
 }
 
@@ -66,21 +74,35 @@ export function createPageReader(libs: PageLibraries, onError: (event: string, e
         async page(index) {
           const one = await lib.PDFDocument.create();
           const [copied] = await one.copyPages(source, [index]);
+          // The word reader multiplies the page by /UserUnit and the renderer ignores it. Stored
+          // boxes and the stamper count plain points, so the copy is read without it.
+          copied.node.delete(lib.PDFName.of('UserUnit'));
           one.addPage(copied);
           const text = await libs.openText(await one.save());
           let frame: PageFrame;
-          let items: unknown[];
+          const items: unknown[] = [];
+          let endless = false;
           try {
             const page = await text.getPage(1);
             const view = page.getViewport({ scale: PICTURE_SCALE });
             frame = { width: view.width, height: view.height, transform: view.transform as unknown as Transform };
-            items = (await page.getTextContent()).items;
+            const reader = page.streamTextContent().getReader();
+            for (;;) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              for (const item of value.items) items.push(item);
+              if (items.length >= MAX_TEXT_ITEMS) {
+                endless = true;
+                await reader.cancel(new Error('enough text read'));
+                break;
+              }
+            }
           } finally {
             await text.loadingTask.destroy();
           }
 
           const words: PageWord[] = [];
-          let wordsTruncated = false;
+          let wordsTruncated = endless;
           for (const raw of items) {
             const it = raw as { str?: unknown; transform?: unknown; width?: unknown; height?: unknown };
             if (typeof it.str !== 'string' || !Array.isArray(it.transform)) continue;
@@ -99,7 +121,8 @@ export function createPageReader(libs: PageLibraries, onError: (event: string, e
           return {
             frame, words, wordsTruncated,
             async picture(boxes) {
-              if (!(frame.width * frame.height <= MAX_PIXELS)) return null;
+              // A page with that much text costs seconds to draw.
+              if (endless || !(frame.width * frame.height <= MAX_PIXELS)) return null;
               try {
                 const font = await one.embedFont(lib.StandardFonts.Helvetica);
                 const angle = copied.getRotation().angle;
@@ -112,6 +135,10 @@ export function createPageReader(libs: PageLibraries, onError: (event: string, e
                   copied.drawText(b.caption, { ...up.at(2, up.height - 7), rotate: lib.degrees(up.rotation), size: 6, font, color });
                 }
                 const drawn = await libs.draw(await one.save(), PICTURE_SCALE);
+                // Drawn at another size, the boxes would be shown where they are not.
+                if (!(Math.abs(drawn.width - frame.width) <= SIZE_SLACK && Math.abs(drawn.height - frame.height) <= SIZE_SLACK)) {
+                  throw new Error('the page was drawn at a different size than it was read at');
+                }
                 const png = await encodePng(drawn.data, drawn.width, drawn.height);
                 return png.byteLength <= MAX_PICTURE_BYTES ? png : null;
               } catch (err) {

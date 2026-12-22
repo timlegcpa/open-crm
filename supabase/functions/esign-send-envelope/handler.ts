@@ -107,6 +107,8 @@ export interface SendInput {
   via: 'owner' | 'connector';
   /** The draft_revision someone reviewed. A draft at any other revision is not sent. */
   reviewedRevision?: number;
+  /** The caller's own last look, run just before anything is stored or claimed. An HttpError from it stops the send. */
+  recheck?: () => Promise<void>;
   ip: string | null;
   userAgent: string | null;
 }
@@ -184,6 +186,7 @@ export async function sendEnvelope(
   if (assembled.byteLength > MAX_ASSEMBLED_BYTES) {
     throw new HttpError(413, 'The assembled document is over 24 MB. Remove pages or use smaller files.', 'too_large');
   }
+  await input.recheck?.();
   const sourcePath = `${envelopeId}/source-${crypto.randomUUID()}.pdf`;
   await deps.storage.putWorking(sourcePath, assembled, { upsert: false });
   const sourceSha256 = await sha256Bytes(assembled);

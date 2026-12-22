@@ -184,7 +184,7 @@ phone number. A send, a resend, a void and a deletion each need the owner's go-a
 conversation and a token from reading the envelope, and the token stops working if a box, a page,
 a signer's address or the document's place on file has changed since. The owner is emailed a copy
 of every send, resend and void. A signer gets at most one resent link an hour from the
-assistant. It changes only envelopes it made; the owner's own it can read. The page picture shows
+assistant, and none once the contact is archived or the address, phone or document has changed. It changes only envelopes it made; the owner's own it can read. The page picture shows
 where a signature will be stamped. A page too large to draw comes back as its words and boxes,
 and the assistant is told there is no picture.
 

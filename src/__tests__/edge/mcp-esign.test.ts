@@ -3,7 +3,8 @@
 // against the real migrations, the real esign-* code and the real PDF libraries. Only the
 // mail provider and the buckets are fakes. Every person and address is fictional.
 import * as pdfLib from 'pdf-lib';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { PDFiumLibrary } from '@hyzyla/pdfium/inline';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SendResult } from '../../../supabase/functions/_shared/outbound';
 import { decryptPiiSplit, encryptDocument, sha256Hex } from '../../../supabase/functions/_shared/crypto';
 import type { EsignDb } from '../../../supabase/functions/esign-finalize-envelope/lib/db';
@@ -443,6 +444,100 @@ describe('looking at a page when no picture can be made', () => {
   });
 });
 
+describe('a page whose size the two PDF libraries read differently', () => {
+  /** The real renderer, with every page render counted. */
+  async function countRenders<T>(work: () => Promise<T>): Promise<{ result: T; renders: number }> {
+    const library = await PDFiumLibrary.init({ disableBase64Warning: true });
+    const sample = await library.loadDocument(await form(1));
+    const render = vi.spyOn(Object.getPrototypeOf(sample.getPage(0)) as { render(o: unknown): Promise<unknown> }, 'render');
+    sample.destroy();
+    try {
+      return { result: await work(), renders: render.mock.calls.length };
+    } finally {
+      render.mockRestore();
+      library.destroy();
+    }
+  }
+  async function pdf(size: [number, number], entries: Record<string, number | number[]> = {}): Promise<Uint8Array> {
+    const doc = await pdfLib.PDFDocument.create();
+    const page = doc.addPage(size);
+    page.drawText('Client signature', { x: 72, y: 200, size: 11 });
+    for (const [k, v] of Object.entries(entries)) page.node.set(pdfLib.PDFName.of(k), typeof v === 'number' ? pdfLib.PDFNumber.of(v) : doc.context.obj(v));
+    return await doc.save();
+  }
+  const errors: unknown[] = [];
+  const read = async (bytes: Uint8Array) => (await createPageReader(pageLibraries, (_e, err) => errors.push(err)).open(bytes)).page(0);
+
+  it('a huge page that /UserUnit makes look small is never drawn', async () => {
+    const { result, renders } = await countRenders(async () => (await read(await pdf([14_000, 14_000], { UserUnit: 0.01 }))).picture([]));
+    expect(result).toBeNull();
+    expect(renders).toBe(0);
+  });
+
+  it('the renderer checks its own reading of the size before it allocates', async () => {
+    const huge = await pdf([14_000, 14_000], { UserUnit: 0.01 });
+    const nothing = await pdf([612, 792], { CropBox: [5000, 5000, 9000, 9000] });
+    const { renders } = await countRenders(async () => {
+      await expect(pageLibraries.draw(huge, 1.5)).rejects.toThrow(/too large/);
+      await expect(pageLibraries.draw(nothing, 1.5)).rejects.toThrow(/too large/);
+    });
+    expect(renders).toBe(0);
+  });
+
+  it('/UserUnit on an ordinary page changes neither the picture nor where a box lands', async () => {
+    const page = await read(await pdf([612, 792], { UserUnit: 100 }));
+    expect([page.frame.width, page.frame.height]).toEqual([918, 1188]);
+    const { result, renders } = await countRenders(() => page.picture([]));
+    expect(result).not.toBeNull();
+    expect(renders).toBe(1);
+  });
+
+  it('gives no picture when it was drawn at another size than the boxes were placed on', async () => {
+    const draw = async () => ({ width: 900, height: 1188, data: new Uint8Array(900 * 1188 * 4) });
+    const page = await (await createPageReader({ ...pageLibraries, draw }, () => {}).open(await pdf([612, 792]))).page(0);
+    expect(await page.picture([])).toBeNull();
+  });
+
+  it('stops reading a page with an endless amount of text, and does not draw it', async () => {
+    const doc = await pdfLib.PDFDocument.create();
+    const page = doc.addPage([612, 792]);
+    page.node.setFontDictionary(pdfLib.PDFName.of('F1'), (await doc.embedFont(pdfLib.StandardFonts.Helvetica)).ref);
+    const words = Array.from({ length: 60_000 }, (_, i) => `1 0 0 1 ${i % 600} ${(i * 7) % 780} Tm (w${i}) Tj`).join(' ');
+    page.node.set(pdfLib.PDFName.of('Contents'), doc.context.register(doc.context.flateStream(`BT /F1 8 Tf ${words} ET`)));
+    const bytes = await doc.save();
+    let items = 0;
+    const openText: typeof pageLibraries.openText = async (b) => {
+      const real = await pageLibraries.openText(b);
+      return {
+        loadingTask: real.loadingTask,
+        getPage: async (n) => {
+          const p = await real.getPage(n);
+          return {
+            getViewport: (o) => p.getViewport(o),
+            streamTextContent: () => p.streamTextContent().pipeThrough(new TransformStream({
+              transform(c, ctl) { items += c.items.length; ctl.enqueue(c); },
+            })),
+          };
+        },
+      };
+    };
+    const seen = await (await createPageReader({ ...pageLibraries, openText }, () => {}).open(bytes)).page(0);
+    expect(seen.wordsTruncated).toBe(true);
+    expect(seen.words.length).toBeLessThanOrEqual(1500);
+    expect(items).toBeLessThan(12_000);
+    const { result, renders } = await countRenders(() => seen.picture([]));
+    expect([result, renders]).toEqual([null, 0]);
+  });
+
+  it('places nothing by label on a page not read to the end: another copy of the label may follow', async () => {
+    const r = await ready();
+    const pages = createPageReader(pageLibraries, () => {});
+    const cut: typeof pages = { open: async (b) => { const f = await pages.open(b); return { page: async (i) => ({ ...(await f.page(i)), wordsTruncated: true }) }; } };
+    const out = await call('place_esign_boxes', { envelope_id: r.envelope, contact_id: r.contact, boxes: [BOXES[0]] }, deps({ arm: { pages: cut } }));
+    expect(out.text).toMatch(/Box 1: that page has more text than could be read/);
+  });
+});
+
 describe('sending', () => {
   const statusOf = async (r: Ready) => (await w.q<{ status: string }>(`SELECT status FROM public.esign_envelopes WHERE id = $1`, [r.envelope]))[0].status;
   const nothingSent = async (r: Ready) => {
@@ -596,6 +691,59 @@ describe('after it is sent', () => {
     await w.q(`UPDATE public.contacts SET email = $2 WHERE id = $1`, [r.contact, r.email]);
     await w.q(`UPDATE public.esign_envelope_signers SET status = 'signed' WHERE envelope_id = $1`, [r.envelope]);
     expect((await call('resend_esign_invite', await go(r, { signer: 'contact' }))).text).toMatch(/already signed/);
+    expect(w.emails).toEqual([]);
+  });
+
+  const CHANGES: Array<[string, Record<string, unknown>, (r: Ready) => Promise<unknown>, RegExp]> = [
+    ['an archived contact', {}, (r) => w.q(`UPDATE public.contacts SET archived_at = now() WHERE id = $1`, [r.contact]), /contact is archived/],
+    ['a changed phone, for a code by text', { verification: 'high' }, (r) => w.q(`UPDATE public.contacts SET phone = '+1 555 555 0177' WHERE id = $1`, [r.contact]), /phone number on the record changed/],
+    ['a document filed to someone else', {}, async (r) => w.q(`UPDATE public.client_documents SET contact_id = $2 WHERE id = $1`, [r.document, (await couple()).contact]), /no longer, on this contact's file/],
+    ['a changed address', {}, (r) => w.q(`UPDATE public.contacts SET email = 'x-${r.email}' WHERE id = $1`, [r.contact]), /address on the record changed/],
+  ];
+  const linkAt = async (r: Ready) => (await w.q<Record<string, unknown>>(`SELECT connector_link_at, token_hash FROM public.esign_envelope_signers WHERE envelope_id = $1`, [r.envelope]))[0];
+
+  it.each(CHANGES)('no resend for %s, and the envelope says why', async (_what, args, change, message) => {
+    const r = await sentOne(args);
+    await change(r);
+    const seen = await review(r);
+    expect(seen.problems.join(' ')).toMatch(message);
+    const before = await linkAt(r);
+    const out = await call('resend_esign_invite', { envelope_id: r.envelope, contact_id: r.contact, signer: 'contact', review_token: seen.review_token, confirmed_with_user: true });
+    expect([out.isError, out.text]).toEqual([true, expect.stringMatching(message)]);
+    expect(out.text).toMatch(/Void this envelope and make a new one/);
+    expect(await linkAt(r)).toEqual(before);
+    expect(w.emails).toEqual([]);
+    // Cancelling it is still possible.
+    expect((await call('void_esign_envelope', { envelope_id: r.envelope, contact_id: r.contact, reason: 'x', review_token: seen.review_token, confirmed_with_user: true })).isError).toBe(false);
+  });
+
+  it('the other signer\'s changed address does not stop this one\'s link', async () => {
+    const r = await sentOne({ signers: ['contact', 'spouse'] }, [BOXES[0], { page: 1, signer: 'spouse', type: 'signature', label: 'Second signature' }]);
+    await w.q(`UPDATE public.contacts SET spouse_email = 'x-${r.spouse}' WHERE id = $1`, [r.contact]);
+    expect((await call('resend_esign_invite', await go(r, { signer: 'spouse' }))).isError).toBe(true);
+    expect((await call('resend_esign_invite', await go(r, { signer: 'contact' }))).isError).toBe(false);
+  });
+
+  it.each(CHANGES)('%s landing after the check stops a send and a resend', async (_what, args, change) => {
+    const draft = await ready(args);
+    const sendArgs = await go(draft);
+    const onAttempt = (r: Ready): McpCrmDeps['db'] => ({
+      rpc: async (fn, a) => {
+        const d = a?.p_details as { outcome?: string } | undefined;
+        if (fn === 'mcp_audit_row' && d?.outcome === 'attempt') await change(r);
+        return await w.db.rpc(fn, a);
+      },
+    });
+    const sent = await call('send_esign_envelope', sendArgs, deps({ toolDb: onAttempt(draft) }));
+    expect(sent.text).toMatch(/changed since it was read.*Nothing was sent/);
+    expect((await envelopes(draft.contact))[0].status).toBe('draft');
+
+    const live = await sentOne(args);
+    const resendArgs = await go(live, { signer: 'contact' });
+    const before = await linkAt(live);
+    expect((await call('resend_esign_invite', resendArgs, deps({ toolDb: onAttempt(live) }))).text).toMatch(/changed since it was read.*Nothing was sent/);
+    // The link they had still works, and the hour is handed back.
+    expect(await linkAt(live)).toEqual(before);
     expect(w.emails).toEqual([]);
   });
 

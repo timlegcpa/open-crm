@@ -47,7 +47,11 @@ export const notLive = () => new HttpError(409, 'This envelope is not waiting fo
  */
 export async function resendInvite(
   deps: Omit<ResendInviteDeps, 'allowedOrigins' | 'authorizeOwner' | 'logSink'>,
-  input: { envelopeId: string; signerId: string; actor: string; via: 'owner' | 'connector' },
+  input: {
+    envelopeId: string; signerId: string; actor: string; via: 'owner' | 'connector';
+    /** The caller's own last look, run just before the old link is replaced. An HttpError from it stops the resend. */
+    recheck?: () => Promise<void>;
+  },
   log: Logger,
 ): Promise<SendResult['status']> {
   const { db } = deps;
@@ -79,6 +83,7 @@ export async function resendInvite(
   }
 
   const mailer = await createMailer(deps, log);
+  await input.recheck?.();
   const { token, hash } = await newToken();
   const at = now();
   const expiresMs = Math.max(signer.token_expires_at ? Date.parse(signer.token_expires_at) : 0, at.getTime() + SIGNING_LINK_DAYS * DAY_MS);

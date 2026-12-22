@@ -74,34 +74,65 @@ export function canonicalEnvelope(s: EnvelopeSnapshot): string {
 }
 
 /**
- * Why the connector will not send this draft, in fixed words. The shared send checks what
- * any draft needs; these are the connector's own rules. It sends a contact's own document
- * to that contact and the spouse on the record, at the addresses the record holds now, and
- * nobody else: an owner may add another person or an uploaded file to a draft the
- * connector made, and then the owner sends it.
+ * What on the record rules out emailing these signers a link, now or ever: checked before
+ * a send and again before a resend, and shown by get_esign_envelope for both. The connector
+ * sends a contact's own document to that contact and the spouse on the record, at the
+ * addresses and numbers the record holds now, and nobody else.
  */
-export function sendProblems(s: EnvelopeSnapshot): string[] {
+function recordProblems(s: EnvelopeSnapshot, signers: EnvelopeSnapshot['signers']): string[] {
+  const again = s.envelope.status === 'draft' ? 'Make a new draft.' : 'Void this envelope and make a new one.';
   const out: string[] = [];
-  if (s.contact.archived) out.push('The contact is archived; the owner restores it in the CRM first.');
-  if (s.pages.length === 0) out.push('It has no pages.');
+  if (s.contact.archived) out.push(`The contact is archived; the owner restores it in the CRM first.${s.envelope.status === 'draft' ? '' : ` ${again}`}`);
+  // Moved to another contact, it was never this one's to sign; deleted, it cannot be told apart.
   if (s.documents.some((d) => !d.on_file)) {
-    out.push("A document in it is not, or is no longer, on this contact's file, so it is not sent from here.");
+    out.push(`A document in it is not, or is no longer, on this contact's file, so it is not sent from here. ${again}`);
   }
-  if (s.signers.length === 0) out.push('It has no signers.');
-  for (const p of s.signers) {
+  for (const p of signers) {
     const who = SIGNER_NAMES[p.role];
     if (!p.on_record) {
       out.push(p.role === 'other'
-        ? 'It has a signer who is neither the contact nor the spouse, so the owner sends it from the CRM.'
-        : `The ${who}'s address on the record changed since this draft was made. Make a new draft.`);
+        ? 'It has a signer who is neither the contact nor the spouse, so the owner sends to them from the CRM.'
+        : `The ${who}'s address on the record changed since this envelope was made. ${again}`);
     } else if (s.envelope.verification_level === 'high' && !p.phone_current) {
-      out.push(`The ${who}'s phone number on the record changed since this draft was made. Make a new draft.`);
+      out.push(`The ${who}'s phone number on the record changed since this envelope was made. ${again}`);
     }
+  }
+  return out;
+}
+
+/**
+ * Why the connector will not send this draft, in fixed words. The shared send checks what
+ * any draft needs; these are the connector's own rules.
+ */
+export function sendProblems(s: EnvelopeSnapshot): string[] {
+  const out = recordProblems(s, s.signers);
+  // The database freezes pages, signers and boxes once an envelope is sent, so what
+  // follows can only be wrong with a draft.
+  if (s.pages.length === 0) out.push('It has no pages.');
+  if (s.signers.length === 0) out.push('It has no signers.');
+  for (const p of s.signers) {
     if (!s.boxes.some((b) => b.signer_id === p.id && b.field_type === 'signature' && b.required)) {
-      out.push(`The ${who} has no signature box. Use place_esign_boxes.`);
+      out.push(`The ${SIGNER_NAMES[p.role]} has no signature box. Use place_esign_boxes.`);
     }
   }
   return [...new Set(out)];
+}
+
+/**
+ * Why no new link goes out for an envelope already sent: to one signer, or to anyone who
+ * has not signed. A signer who has signed is sent nothing more, so a changed address of
+ * theirs is no problem.
+ */
+export function resendProblems(s: EnvelopeSnapshot, signerId?: string): string[] {
+  return [...new Set(recordProblems(s, s.signers.filter((p) => (signerId ? p.id === signerId : p.status !== 'signed'))))];
+}
+
+/** The envelope someone reviewed: what a send or resend is compared with once more, just before it acts. */
+export interface Reviewed {
+  envelopeId: string;
+  contactId: string;
+  /** canonicalEnvelope of the snapshot every check was made on. */
+  canonical: string;
 }
 
 export type Refused = { status: 'refused'; code: string; message: string };
@@ -139,8 +170,8 @@ export interface EsignArm {
   ): Promise<Refused | { status: 'created'; envelopeId: string; pageCount: number; templateBoxes: number; templateSkipped: number }>;
   /** Pages of an envelope, read from its stored files. Throws when a file cannot be read. */
   readPages(snapshot: EnvelopeSnapshot, indexes: readonly number[]): Promise<Map<number, ReadPage>>;
-  send(input: { envelopeId: string; revision: number }, log: Logger): Promise<Refused | { status: 'sent'; deliveries: Array<{ email: string; status: SendResult['status'] }> }>;
-  resend(input: { envelopeId: string; signerId: string; actor: string }, log: Logger): Promise<Refused | { status: SendResult['status'] }>;
+  send(input: Reviewed & { revision: number }, log: Logger): Promise<Refused | { status: 'sent'; deliveries: Array<{ email: string; status: SendResult['status'] }> }>;
+  resend(input: Reviewed & { signerId: string; actor: string }, log: Logger): Promise<Refused | { status: SendResult['status'] }>;
   void(input: { envelopeId: string; reason: string; actor: string }, log: Logger): Promise<Refused | { status: 'voided'; notices: Array<{ email: string; status: SendResult['status'] }> }>;
   /** The working copies of a draft whose row is already gone. Throws when any may be left. */
   clearFiles(envelopeId: string): Promise<void>;
@@ -190,6 +221,18 @@ export function createEsignArm(deps: EsignArmDeps): EsignArm {
       throw err;
     }
   }
+
+  /**
+   * The record can change between a tool's checks and its act (draft_revision covers only the
+   * envelope itself), so the shared code calls this last, before it changes anything.
+   */
+  const recheck = (r: Reviewed) => async () => {
+    const { data, error } = await db.rpc('mcp_esign_snapshot', { p_envelope_id: r.envelopeId, p_contact_id: r.contactId });
+    if (error) throw new HttpError(503, 'The envelope could not be checked again.', 'recheck_failed');
+    if (!data || canonicalEnvelope(data as EnvelopeSnapshot) !== r.canonical) {
+      throw new HttpError(409, 'The envelope or the contact changed since it was read. Read it again with get_esign_envelope.', 'changed');
+    }
+  };
 
   return {
     clearFiles,
@@ -276,15 +319,19 @@ export function createEsignArm(deps: EsignArmDeps): EsignArm {
       return out;
     },
 
-    send: ({ envelopeId, revision }, log) =>
+    send: ({ revision, ...reviewed }, log) =>
       act(async () => {
-        const result = await sendEnvelope(deps, { envelopeId, via: 'connector', reviewedRevision: revision, ip: null, userAgent: null }, log);
+        const result = await sendEnvelope(deps, {
+          envelopeId: reviewed.envelopeId, via: 'connector', reviewedRevision: revision, recheck: recheck(reviewed), ip: null, userAgent: null,
+        }, log);
         if ('validation' in result) return { status: 'refused' as const, code: result.code, message: result.validation.join(' ') };
         return { status: 'sent' as const, deliveries: result.deliveries };
       }),
 
-    resend: ({ envelopeId, signerId, actor }, log) =>
-      act(async () => ({ status: await resendInvite(deps, { envelopeId, signerId, actor, via: 'connector' }, log) })),
+    resend: ({ signerId, actor, ...reviewed }, log) =>
+      act(async () => ({
+        status: await resendInvite(deps, { envelopeId: reviewed.envelopeId, signerId, actor, via: 'connector', recheck: recheck(reviewed) }, log),
+      })),
 
     void: ({ envelopeId, reason, actor }, log) =>
       act(async () => {

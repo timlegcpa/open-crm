@@ -3,7 +3,7 @@
 // Free of the Deno global: the tests run this same wiring.
 
 import { createPdfTools, type PdfTools } from '../esign-finalize-envelope/lib/pdf.ts';
-import type { PageLibraries } from './esign-page.ts';
+import { MAX_PIXELS, type PageLibraries } from './esign-page.ts';
 
 const pdfLib = () => import('pdf-lib');
 
@@ -29,7 +29,13 @@ export const pageLibraries: PageLibraries = {
     try {
       const document = await library.loadDocument(bytes);
       try {
-        return await document.getPage(0).render({ scale, render: 'bitmap', renderFormFields: true });
+        const page = document.getPage(0);
+        // This library's own reading of the size decides what it allocates, and a client's
+        // file can make it differ from the one the caller checked.
+        const { originalWidth, originalHeight } = page.getOriginalSize();
+        const pixels = originalWidth * scale * (originalHeight * scale);
+        if (!(originalWidth > 0 && originalHeight > 0 && pixels <= MAX_PIXELS)) throw new Error('page is too large to draw, or has no size');
+        return await page.render({ scale, render: 'bitmap', renderFormFields: true });
       } finally {
         document.destroy();
       }
