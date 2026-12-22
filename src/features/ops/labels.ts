@@ -96,6 +96,16 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   mcp_read_request_answers: "Agent read a contact's request answers",
   mcp_list_documents: "Agent listed a contact's documents",
   mcp_read_document_text: 'Agent read a text document',
+  mcp_list_esign_envelopes: "Agent listed a contact's envelopes",
+  mcp_get_esign_envelope: 'Agent reviewed an envelope',
+  mcp_list_esign_templates: 'Agent listed the e-signature templates',
+  mcp_create_esign_draft: 'Agent drafted an envelope',
+  mcp_view_esign_page: 'Agent looked at an envelope page',
+  mcp_place_esign_boxes: 'Agent placed signature boxes',
+  mcp_send_esign_envelope: 'Agent sent an envelope for signature',
+  mcp_resend_esign_invite: 'Agent resent a signing link',
+  mcp_void_esign_envelope: 'Agent voided an envelope',
+  mcp_delete_esign_draft: 'Agent deleted a draft envelope',
   portal_login_email_changed: 'Portal sign-in email changed',
 };
 

@@ -274,6 +274,12 @@ conversation before they act; every call is recorded in the audit log.
 | `create_request`, `update_request`, `list_requests` | Draft and read back requests. |
 | `read_request_answers` | A contact's sent requests with every answer (sensitive ones decrypted) and the files attached. |
 | `list_documents`, `read_document_text` | A contact's documents; the text of a stored plain-text or CSV document (never a PDF, an image or a spreadsheet). |
+| `list_esign_envelopes`, `get_esign_envelope`, `list_esign_templates` | A contact's envelopes; one in full, with what still stops a draft from being sent; the saved templates. |
+| `create_esign_draft` | A draft envelope from a PDF on the contact's file, whole or some of its pages. The signers are the contact and, if asked, the spouse, at the addresses on the record. |
+| `view_esign_page` | One page as a picture with its boxes drawn on, and the printed words and where they sit. |
+| `place_esign_boxes` | Sets every signature and date box on a draft, beside a printed label or at a spot on the page. |
+| `send_esign_envelope`, `resend_esign_invite`, `void_esign_envelope` | Email the signing links, email one signer a new link, or cancel an envelope that is out. Go-ahead, one per call, with a copy to you. |
+| `delete_esign_draft` | Deletes a draft that was never sent. Go-ahead. The document stays on the contact's file. |
 
 What a client wrote (request answers, document text, notes from lead intake) comes back
 marked `untrusted_client_content`, with a reminder to the assistant not to follow

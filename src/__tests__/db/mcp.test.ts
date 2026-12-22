@@ -223,6 +223,18 @@ const SERVER_FUNCTIONS = [
   'mcp_read_request_answers(uuid,uuid,uuid,text,text)',
   'mcp_list_documents(uuid,integer,uuid,text,text)',
   'mcp_read_document(uuid,uuid,text,text)',
+  // 0020_mcp_esign (behaviour in mcpEsign.test.ts).
+  'mcp_esign_snapshot(uuid,uuid)',
+  'mcp_list_esign_envelopes(uuid,integer,uuid,text,text)',
+  'mcp_list_esign_templates(uuid,text,text)',
+  'mcp_get_esign_envelope(uuid,uuid,uuid,text,text)',
+  'mcp_view_esign_page(uuid,uuid,integer,uuid,text,text)',
+  'mcp_prepare_esign_draft(uuid,uuid,uuid,text,text)',
+  'mcp_esign_draft_lock(uuid,uuid,integer)',
+  'mcp_place_esign_boxes(uuid,uuid,integer,jsonb,uuid,text,text)',
+  'mcp_delete_esign_draft(uuid,uuid,integer,uuid,text,text)',
+  'mcp_claim_esign_resend(uuid,uuid,uuid)',
+  'mcp_release_esign_resend(uuid,timestamp with time zone,timestamp with time zone)',
 ];
 const OWNER_FUNCTIONS = ['mcp_list_grants()', 'mcp_revoke_grant(uuid)'];
 

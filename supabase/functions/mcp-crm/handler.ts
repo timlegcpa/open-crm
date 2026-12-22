@@ -21,8 +21,8 @@
 //      for every request: it is what bounds a guessing campaign. A failed authentication is
 //      logged with the caller's address.
 //   5. Every read and every write is audited with source 'mcp', inside the same transaction
-//      (see tools.ts and 0007_mcp.sql). The two tools that email a client audit after the
-//      fact, since an email cannot be rolled back, and allow one such email per request.
+//      (see tools.ts and 0007_mcp.sql). The tools that email a client audit after the
+//      fact, since an email cannot be rolled back, and one of them may act per request.
 //   6. A request is bounded: 100,000 bytes of body, 20 messages per batch, 20 tool calls per
 //      request. Batches run serially and each element can cost a database round trip, so
 //      an uncapped batch would turn one request into any number of writes.
@@ -33,6 +33,7 @@ import type { Logger, LogSink } from '../_shared/log.ts';
 import { checkPublicLimits, type RateLimitOutcome } from '../_shared/rate-limit.ts';
 import { sha256Hex } from '../_shared/crypto.ts';
 import { ACCESS_TOKEN_RE, SCOPE, endpointOf, mcpResourceUrl, protectedResourceMetadataUrl } from '../mcp-oauth/tokens.ts';
+import type { EsignArm } from './esign.ts';
 import type { RequestOutward } from './outward.ts';
 import type { ReviewSigner } from './review-token.ts';
 import { TOOL_NAMES, callTool, toolCatalog, type PrivilegedOps, type ToolDb, type Vocabulary } from './tools.ts';
@@ -65,6 +66,8 @@ export interface McpCrmDeps {
   review: ReviewSigner;
   /** Sends and reminds a request in process, and emails the owner (createRequestOutward). */
   outward: RequestOutward;
+  /** Drafts, pages, sends, resends and voids of e-signature envelopes, in process (createEsignArm). */
+  esign: EsignArm;
   /** The wait between audit attempts of an outward act; tests pass a no-op. */
   sleep?: (ms: number) => Promise<void>;
   /** The rate limiter; checkPublicLimits against db when omitted. Tests pass a fake. */
@@ -176,8 +179,8 @@ export function createMcpCrmEndpoints(deps: McpCrmDeps) {
           return data as Vocabulary;
         })());
       const ctx = {
-        db: deps.db, privileged: deps.privileged, actor: grant.actor, ip, userAgent, vocabulary, budget: { sends: 0 },
-        review: deps.review, outward: deps.outward, log, sleep: deps.sleep,
+        db: deps.db, privileged: deps.privileged, actor: grant.actor, ip, userAgent, vocabulary, budget: { sends: 0, files: 0 },
+        review: deps.review, outward: deps.outward, esign: deps.esign, log, sleep: deps.sleep,
       };
       let toolCalls = 0;
       const responses: unknown[] = [];

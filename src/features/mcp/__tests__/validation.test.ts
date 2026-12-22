@@ -178,9 +178,13 @@ describe('the tool handlers refuse bad input before any database call', () => {
       ip: null,
       userAgent: null,
       vocabulary: async () => VOCAB,
-      budget: { sends: 0 },
+      budget: { sends: 0, files: 0 },
       review: createReviewSigner('test-review-secret-0123456789abcdef'),
       outward: { send: outwardCalls, remind: outwardCalls, receipt: outwardCalls, alert: outwardCalls },
+      esign: {
+        create: outwardCalls, readPages: outwardCalls, send: outwardCalls, resend: outwardCalls, void: outwardCalls,
+        clearFiles: outwardCalls, receipt: outwardCalls,
+      },
       log: { error() {}, warn() {}, info() {} },
     };
   }
