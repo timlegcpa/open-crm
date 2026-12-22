@@ -96,7 +96,7 @@ function recordProblems(s: EnvelopeSnapshot, signers: EnvelopeSnapshot['signers'
         ? 'It has a signer who is neither the contact nor the spouse, so the owner sends to them from the CRM.'
         : `The ${who}'s address on the record changed since this envelope was made. ${again}`);
     } else if (p.address_unconfirmed) {
-      out.push(`The ${who}'s email address was set by an AI assistant and the owner has not confirmed it. Ask your user to check it and press Confirm address on the contact's record in the CRM. You cannot confirm it for them.`);
+      out.push(`The ${who}'s email address was set by an AI assistant or a lead form and the owner has not confirmed it. Ask your user to check it and press Confirm address on the contact's record in the CRM. You cannot confirm it for them.`);
     } else if (s.envelope.verification_level === 'high' && !p.phone_current) {
       out.push(`The ${who}'s phone number on the record changed since this envelope was made. ${again}`);
     }

@@ -207,7 +207,7 @@ describe('esign-finalize-envelope', () => {
     try {
       const ada = await seedContact(w, { email: 'ada@example.com' });
       const alan = await seedContact(w, { email: 'alan@example.com' });
-      const { envelopeId, signers } = await seedSentEnvelope(w, { signers: [{ email: 'ada@example.com', contactId: ada }, { email: 'alan@example.com', contactId: alan }, { email: 'grace@example.com' }] });
+      const { envelopeId, signers } = await seedSentEnvelope(w, { signers: [{ email: 'ada@example.com', contactId: ada }, { email: 'alan@example.com', contactId: alan }, { email: 'grace@example.com', contactId: null }] });
       await w.q(`UPDATE public.esign_envelope_signers SET status = 'signed', signed_at = now(), signed_signature_text = 'Ada', signed_font = 'allison' WHERE envelope_id = $1`, [envelopeId]);
       expect((await finalize(envelopeId)).status).toBe(200);
       const docs = await w.q<{ contact_id: string; folder_path: string }>(`SELECT contact_id, folder_path FROM public.client_documents WHERE esign_envelope_id = $1 ORDER BY contact_id`, [envelopeId]);
@@ -311,7 +311,7 @@ describe('esign-finalize-envelope', () => {
   });
 
   it('refuses an envelope no contact can hold, and one that is not live', async () => {
-    const { envelopeId } = await seedSentEnvelope(w, { signers: [{ email: 'alan@example.com' }] });
+    const { envelopeId } = await seedSentEnvelope(w, { signers: [{ email: 'alan@example.com', contactId: null }] });
     await w.q(`UPDATE public.esign_envelope_signers SET status = 'signed', signed_at = now(), signed_signature_text = 'Alan', signed_font = 'allison' WHERE envelope_id = $1`, [envelopeId]);
     const orphan = await finalize(envelopeId);
     expect(orphan.status).toBe(409);

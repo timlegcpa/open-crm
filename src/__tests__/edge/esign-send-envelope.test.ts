@@ -95,6 +95,24 @@ describe('esign-send-envelope', () => {
     expect(events.map((e) => e.event_type)).toEqual(['envelope_sent', 'invite_sent', 'invite_sent']);
   });
 
+  it('sends nothing to an address the owner has not vouched for', async () => {
+    const contactId = await seedContact(w, { email: 'planted@example.com' });
+    await w.q(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [contactId]);
+    const draft = await readyDraft({ signers: [{ email: 'planted@example.com', contactId, role: 'primary' }] });
+    const before = w.emails.length;
+    const res = await send(draft.envelopeId);
+    expect(res.status).toBe(400);
+    expect((await res.json()).validation).toEqual([expect.stringContaining('press Confirm address')]);
+    // The owner corrects the contact and removes that address; the draft still holds it.
+    await w.q(`UPDATE public.contacts SET email = 'right@example.com' WHERE id = $1`, [contactId]);
+    await w.q(`DELETE FROM public.contact_emails WHERE contact_id = $1 AND email = 'planted@example.com'`, [contactId]);
+    expect((await send(draft.envelopeId)).status).toBe(400);
+    // Nor once that contact is gone.
+    await w.q(`UPDATE public.esign_envelope_signers SET contact_id = NULL WHERE envelope_id = $1`, [draft.envelopeId]);
+    expect((await send(draft.envelopeId)).status).toBe(400);
+    expect(w.emails.length).toBe(before);
+  });
+
   it('lists every problem at once and changes nothing', async () => {
     const draft = await seedDraft(w, { signers: [{ email: 'ada@example.com' }, { email: 'alan@example.com' }], level: 'high' });
     await addField(w, draft.envelopeId, draft.signerIds[0], 5);

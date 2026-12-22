@@ -206,6 +206,17 @@ describe('accept-portal-invite', () => {
     expect((await accept(deps(fakeAuth()))).status).toBe(400);
   });
 
+  it.each([
+    ['marked since', `UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`],
+    ['taken off the contact since', `DELETE FROM public.contact_emails WHERE contact_id = $1`],
+  ])('an address %s opens nothing: the new user is removed', async (_what, sql) => {
+    await db.query(sql, [contactId]);
+    const auth = fakeAuth();
+    expect((await accept(deps(auth))).status).toBe(409);
+    expect(auth.users.size).toBe(0);
+    expect(await rows(`SELECT 1 FROM public.client_portal_accounts WHERE contact_id = $1 AND status = 'active'`, [contactId])).toEqual([]);
+  });
+
   it('a row a contact delete has claimed is never linked: the new user is banned again and deleted, and the link stays redeemable', async () => {
     await db.query(`UPDATE public.client_portal_accounts SET delete_claim = gen_random_uuid(), delete_claimed_at = now() WHERE contact_id = $1`, [contactId]);
     const auth = fakeAuth();

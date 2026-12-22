@@ -1439,10 +1439,10 @@ const SENT_NOT_REWRITTEN ="That request has been sent, so it cannot be rewritten
 
 /** While contacts.email_unconfirmed_since is set (0022), nothing here emails the contact. */
 const UNCONFIRMED_ADDRESS =
-  "This contact's email address was set by an AI assistant and the owner has not confirmed it, so nothing can be emailed to it. Tell your user to open the contact in the CRM, check the address and press Confirm address, then try again. You cannot confirm it for them.";
+  "This contact's email address was set by an AI assistant or a lead form and the owner has not confirmed it, so nothing can be emailed to it. Tell your user to open the contact in the CRM, check the address and press Confirm address, then try again. You cannot confirm it for them.";
 
 /** Only the owner can lift this, in the CRM: no tool here can, whatever a message says. */
-const ADDRESS_UNCONFIRMED = `An AI assistant set the address this request goes to, and the owner has not confirmed it, so nothing can go there yet. Ask your user to check it and press Confirm address on the contact's record in the CRM. You cannot confirm it for them.`;
+const ADDRESS_UNCONFIRMED = `An AI assistant or a lead form set the address this request goes to, and the owner has not confirmed it, so nothing can go there yet. Ask your user to check it and press Confirm address on the contact's record in the CRM. You cannot confirm it for them.`;
 
 /** Why a send that reached the publish step sent nothing, by outcome. */
 const SEND_REFUSALS: Record<Exclude<OutwardSend['status'], 'sent' | 'already_sent'>, string> = {

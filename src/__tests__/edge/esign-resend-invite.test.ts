@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { sha256Hex } from '../../../supabase/functions/_shared/crypto';
 import { createResendInviteHandler, type ResendInviteDeps } from '../../../supabase/functions/esign-resend-invite/handler';
 import { CREDENTIALS, describeEdgeContract, edgeRequest, fakeOwnerAuth, throwInternal } from './contract';
-import { createWorld, leaveSignerPending, ORIGINS, seedSentEnvelope, SITE_URL, type World } from './esign-world';
+import { createWorld, leaveSignerPending, ORIGINS, seedContact, seedSentEnvelope, SITE_URL, type World } from './esign-world';
 
 let w: World;
 const NOW = new Date('2030-01-10T12:00:00Z');
@@ -67,6 +67,22 @@ describe('esign-resend-invite', () => {
     expect(await sha256Hex(token)).toBe(s.token_hash);
     const events = await w.q<{ event_type: string }>(`SELECT event_type FROM public.esign_envelope_events WHERE envelope_id = $1`, [envelopeId]);
     expect(events.map((e) => e.event_type)).toEqual(['invite_resent']);
+  });
+
+  it('sends no new link to an address the owner has not vouched for, and the old link stands', async () => {
+    const contactId = await seedContact(w, { email: 'planted-later@example.com' });
+    const { envelopeId, signers } = await seedSentEnvelope(w, { signers: [{ email: 'planted-later@example.com', contactId, role: 'primary' }] });
+    await w.q(`UPDATE public.contacts SET email_unconfirmed_since = now() WHERE id = $1`, [contactId]);
+    const before = w.emails.length;
+    const res = await resend({ envelope_id: envelopeId, signer_id: signers[0].id });
+    expect([res.status, (await res.json()).code]).toEqual([409, 'address_unconfirmed']);
+    expect(w.emails.length).toBe(before);
+    const [s] = await w.q<{ token_hash: string }>(`SELECT token_hash FROM public.esign_envelope_signers WHERE id = $1`, [signers[0].id]);
+    expect(s.token_hash).toBe(await sha256Hex(signers[0].token));
+    // Nor once that contact is gone.
+    const orphan = await seedSentEnvelope(w, { signers: [{ email: 'planted-later@example.com', contactId: null }] });
+    expect((await resend({ envelope_id: orphan.envelopeId, signer_id: orphan.signers[0].id })).status).toBe(409);
+    expect(w.emails.length).toBe(before);
   });
 
   it('never shortens a link that already lives longer', async () => {

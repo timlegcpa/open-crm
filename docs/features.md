@@ -120,8 +120,8 @@ link that creates their sign-in.
 
 A request goes to the contact, or to their spouse or partner when the contact has a spouse address:
 one or the other, never both. Whoever it goes to can set up a sign-in from the email, and a sign-in
-shows everything in that contact's portal. A spouse address that an AI assistant set gets nothing
-until you press Confirm address on the contact, or change it.
+shows everything in that contact's portal. An address that an AI assistant or a lead
+form set gets no request until you press Confirm address on the contact, or change it.
 
 Add items to a request that is already out: they go on top, nothing there changes, the client is
 emailed, and a submitted request opens again. Download saves one request as a zip: every uploaded
@@ -160,7 +160,8 @@ owner says yes, send it. See [AI connector](#ai-connector-mcp-0007_mcp-0015_mcp-
 **Owner.** Fax a contact's PDF from Documents, after a last look at the file, the contact and the
 number. The Faxes page lists what was sent, with its state and a confirmation page to download,
 and the received faxes waiting to be filed to a contact or dismissed; their count shows in the
-nav. Optional: it needs a Sinch account.
+nav. The page also holds the list of numbers an AI assistant may fax: ones the owner has faxed or
+added. Optional: it needs a Sinch account.
 
 ## Work board (`board`, `0008_board`, `0023_board_issues`)
 

@@ -175,7 +175,7 @@ const NO_EMAIL: Record<NeedsListRow['recipient'], string> = {
   spouse: 'This contact has no email address for a spouse or partner.',
 };
 
-const UNCONFIRMED = 'An AI assistant set the address this goes to. Open the contact, check the address and press Confirm address, then try again.';
+const UNCONFIRMED = 'An AI assistant or a lead form set the address this goes to. Open the contact, check the address and press Confirm address, then try again.';
 
 /** What the owner's Add items asks for. The items themselves are the database's to judge. */
 function addition(raw: unknown): { items: unknown[]; content_version: number } {

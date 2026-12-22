@@ -255,6 +255,90 @@ describe('an address the assistant set', () => {
     });
   });
 
+  const rowMark = async (tx: Tx, email: string, id = mine) =>
+    (await tx.query<{ r: boolean }>(`SELECT NOT public.contact_address_vouched($1, $2) AS r`, [id, email])).rows[0].r;
+
+  it('a lead form\'s address is marked, and nothing the connector prepares goes there', async () => {
+    await session(db, asServer, async (tx) => {
+      const { rows } = await tx.query<{ r: { contact_id: string } }>(
+        `SELECT public.lead_intake_record('d-1', 'Lead', 'X', 'form@example.test', NULL, NULL, 'note') AS r`);
+      const id = rows[0].r.contact_id;
+      expect(await marked(tx, id)).toBe(true);
+      expect(await rowMark(tx, 'form@example.test', id)).toBe(true);
+      expect(await preview(tx, id, null)).toEqual({ outcome: 'address_unconfirmed' });
+      expect(await become(tx, asOwner, () => confirm(tx, 'form@example.test', id))).toBe(true);
+      expect(await rowMark(tx, 'form@example.test', id)).toBe(false);
+    });
+  });
+
+  it('the mark stays on the address when the owner goes back to the old one, and no invitation goes to it', async () => {
+    await session(db, asServer, async (tx) => {
+      const invite = async (email: string) => {
+        await tx.exec('SAVEPOINT i');
+        const out = await tx.query(`SELECT public.create_portal_invitation($1, $2, $3, now() + interval '7 days', NULL)`, [mine, email, `h-${email}`])
+          .then(() => 'ok', (e: Error) => e.message);
+        await tx.exec('ROLLBACK TO SAVEPOINT i');
+        return out;
+      };
+      await correct(tx, 'attacker@example.test', 'mine@example.test', mine);
+      expect(await invite('attacker@example.test')).toBe('portal_invite_address_unconfirmed');
+      expect(await invite('mine@example.test')).toBe('ok');
+      const makeDefault = (email: string) => become(tx, asOwner, () => tx.query(
+        `SELECT public.contact_emails_set_default(e.id, e.contact_id, e.kind) FROM public.contact_emails e WHERE contact_id = $1 AND email = $2`, [mine, email]));
+      await makeDefault('mine@example.test');
+      expect(await marked(tx, mine)).toBe(false);
+      expect(await rowMark(tx, 'attacker@example.test')).toBe(true);
+      expect(await invite('Attacker@example.test ')).toBe('portal_invite_address_unconfirmed');
+      // No server session clears it; the owner choosing it does.
+      await tx.query(`UPDATE public.contact_emails SET unconfirmed_since = NULL WHERE contact_id = $1`, [mine]);
+      expect(await rowMark(tx, 'attacker@example.test')).toBe(true);
+      await makeDefault('attacker@example.test');
+      expect(await invite('attacker@example.test')).toBe('ok');
+    });
+  });
+
+  it('the upgrade marks the leads already here and carries marks set before it to the address list', async () => {
+    const sql = readFileSync('supabase/migrations/0027_unconfirmed_addresses.sql', 'utf8');
+    const upgrade = sql.slice(sql.indexOf('-- Leads already here.'));
+    await session(db, asServer, async (tx) => {
+      await asSuper(tx);
+      // As an install stands that has the contact's marks and not yet the list's.
+      await tx.exec('ALTER TABLE public.contacts DISABLE TRIGGER trg_contacts_sync_to_marks');
+      await tx.query(`UPDATE public.contacts SET email_unconfirmed_since = now(), spouse_email = 'Early@example.test', spouse_email_unconfirmed_since = now() WHERE id = $1`, [mine]);
+      await tx.exec('ALTER TABLE public.contacts ENABLE TRIGGER trg_contacts_sync_to_marks');
+      const lead = (await tx.query<{ id: string }>(
+        `INSERT INTO public.contacts (first_name, email, source) VALUES ('Old', 'old-lead@example.test', 'lead_intake') RETURNING id`)).rows[0].id;
+      expect([await rowMark(tx, 'mine@example.test'), await rowMark(tx, 'early@example.test'), await rowMark(tx, 'old-lead@example.test', lead)]).toEqual([false, false, false]);
+      // From 1.0: one the assistant set and the owner replaced, one it tried and was refused.
+      const old = async (name: string, action: string, details: object) => {
+        const id = (await tx.query<{ id: string }>(`INSERT INTO public.contacts (first_name, email, spouse_email) VALUES ($1, $1 || '@planted.test', $1 || '@spouse.test') RETURNING id`, [name])).rows[0].id;
+        await tx.query(`UPDATE public.contacts SET email = $2 WHERE id = $1`, [id, `${name}@right.test`]);
+        await tx.query(`INSERT INTO public.audit_logs (user_id, action, details) VALUES ($1, $2, $3)`, [OWNER_ID, action, JSON.stringify({ source: 'mcp', contact_id: id, ...details })]);
+        return async () => [await rowMark(tx, `${name}@planted.test`, id), await rowMark(tx, `${name}@right.test`, id), await rowMark(tx, `${name}@spouse.test`, id)];
+      };
+      const corrected = await old('corrected', 'mcp_correct_contact_email', { had_previous: true });
+      const refused = await old('refused', 'mcp_correct_contact_email', { outcome: 'stale' });
+      const created = await old('created', 'mcp_create_contact', { fields: ['email', 'first_name'] });
+      const spouse = await old('spouse', 'mcp_update_contact', { fields: ['spouse_email'], outcome: 'updated' });
+      const phone = await old('phone', 'mcp_update_contact', { fields: ['phone'], outcome: 'updated' });
+      await tx.exec(upgrade);
+      expect([await corrected(), await refused(), await created(), await spouse(), await phone()]).toEqual([
+        [true, true, false], [false, false, false], [true, true, false], [false, false, true], [false, false, false]]);
+      expect([await rowMark(tx, 'mine@example.test'), await rowMark(tx, 'early@example.test'), await rowMark(tx, 'old-lead@example.test', lead)]).toEqual([true, true, true]);
+    });
+  });
+
+  it('a spouse address the assistant set gets no invitation, first or repeated', async () => {
+    await session(db, asServer, async (tx) => {
+      await tx.query(`SELECT public.mcp_update_contact($1, '{"spouse_email":"sp@example.test"}'::jsonb, $2, NULL, NULL)`, [mine, OWNER_ID]);
+      expect(await rowMark(tx, 'sp@example.test')).toBe(true);
+      await tx.query(`INSERT INTO public.client_portal_accounts (contact_id, status, role, invited_email, invited_at) VALUES ($1, 'invited', 'primary', 'sp@example.test', now())`, [mine]);
+      await expect(tx.query(`SELECT * FROM public.reissue_portal_invitation(
+        (SELECT id FROM public.client_portal_accounts WHERE contact_id = $1), 'h', now() + interval '1 day', NULL)`, [mine]))
+        .rejects.toThrow('portal_invite_address_unconfirmed');
+    });
+  });
+
   it('correct, then preview: refused, with a document or without', async () => {
     await session(db, asServer, async (tx) => {
       expect((await correct(tx, 'attacker@example.test', 'mine@example.test', mine)).outcome).toBe('updated');
