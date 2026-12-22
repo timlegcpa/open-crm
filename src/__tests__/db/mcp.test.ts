@@ -223,6 +223,13 @@ const SERVER_FUNCTIONS = [
   'mcp_read_request_answers(uuid,uuid,uuid,text,text)',
   'mcp_list_documents(uuid,integer,uuid,text,text)',
   'mcp_read_document(uuid,uuid,text,text)',
+  // 0023_board_issues.
+  'mcp_lock_open_card(uuid)',
+  'mcp_list_card_issues(uuid,uuid,text,text)',
+  'mcp_create_card_issue(uuid,text,text,text,date,text,uuid,text,text)',
+  'mcp_update_card_issue(uuid,jsonb,uuid,text,text)',
+  'mcp_delete_card_issue(uuid,uuid,uuid,text,text)',
+  'mcp_set_work_item_archived(uuid,boolean,uuid,text,text)',
 ];
 const OWNER_FUNCTIONS = ['mcp_list_grants()', 'mcp_revoke_grant(uuid)'];
 

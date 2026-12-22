@@ -1,6 +1,6 @@
 import type { DomainAllowlist } from './types';
 
-/** 0007_mcp, 0015_mcp and 0017_crm_full_access. */
+/** 0007_mcp, 0015_mcp, 0017_crm_full_access and 0023_board_issues. */
 export const allowlist: DomainAllowlist = {
   // The owner's view of connected assistants, in Settings. Each refuses anyone but the owner.
   authenticatedCallable: ['mcp_list_grants()', 'mcp_revoke_grant(uuid)'],
@@ -55,6 +55,13 @@ export const allowlist: DomainAllowlist = {
     'mcp_read_request_answers(uuid,uuid,uuid,text,text)',
     'mcp_list_documents(uuid,integer,uuid,text,text)',
     'mcp_read_document(uuid,uuid,text,text)',
+    // 0023_board_issues: a card's issues, and archiving a card.
+    'mcp_lock_open_card(uuid)',
+    'mcp_list_card_issues(uuid,uuid,text,text)',
+    'mcp_create_card_issue(uuid,text,text,text,date,text,uuid,text,text)',
+    'mcp_update_card_issue(uuid,jsonb,uuid,text,text)',
+    'mcp_delete_card_issue(uuid,uuid,uuid,text,text)',
+    'mcp_set_work_item_archived(uuid,boolean,uuid,text,text)',
   ],
   definerWriteExempt: {
     'mcp_revoke_grant(uuid)':
