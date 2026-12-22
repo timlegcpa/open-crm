@@ -119,6 +119,19 @@ describe('old Word files', () => {
     expect(await officeFileRefused(DOC, compoundFile({ WordDocument: patched(word, 2, [0x68, 0x00]) }))).toBe(true);
   });
 
+  it('refuses a linked object, an equation and an unknown program, however deep', async () => {
+    const linked = new Uint8Array(20).fill(1, 4, 5);
+    for (const [mime, main] of [[DOC, { WordDocument: word }], [XLS, { Workbook: workbook }]] as const) {
+      const withObject = (o: Record<string, Uint8Array>) => compoundFile({ ...main, ObjectPool: { _1: o } });
+      expect(await officeFileRefused(mime, withObject({ '\x01Ole': new Uint8Array(20) }))).toBe(false);
+      expect(await officeFileRefused(mime, withObject({ '\x01Ole': linked }))).toBe(true);
+      expect(await officeFileRefused(mime, withObject({ 'Equation Native': new Uint8Array(50) }))).toBe(true);
+      const file = compoundFile({ ...main });
+      const root = (new DataView(file.buffer).getUint32(48, true) + 1) * 512;
+      expect(await officeFileRefused(mime, patched(file, root + 80, [0x02, 0xCE, 0x02, 0x00]))).toBe(true);
+    }
+  });
+
   it('refuses a template on another machine, and takes a local one', async () => {
     const withTemplate = (template: string, table = '0Table') => {
       const chars = (t: string) => [t.length & 0xFF, t.length >> 8, ...[...t].flatMap((c) => [c.charCodeAt(0), 0])];

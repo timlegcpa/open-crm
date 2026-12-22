@@ -71,7 +71,9 @@ const LOCAL_TARGET = /^file:\/\/\/[a-z]:/;
  * Where linked data may be: the web, the reader's own drive, or beside the file. Never
  * another machine by its network name, which would hand it the reader's sign-in.
  */
-const DATA_TARGET = /^(https?:\/\/|file:\/\/\/[a-z]:|[a-z]:[\\/]|\/?[^\\/:&%][^\\:&]*$)/;
+const DATA_TARGET = /^(https?:\/\/|file:\/\/\/[a-z]:|[a-z]:[\\/]|\/?[^\s\\/:&%][^\\:&]*$)/;
+// deno-lint-ignore no-control-regex -- blanks and control characters some readers trim or drop
+const HIDDEN_IN_TARGET = /^\s|\s$|[\u0000-\u001f\u007f]/;
 
 /**
  * Whether a relationships part has Office load something this check never sees: a
@@ -91,7 +93,8 @@ async function loadsOtherContent(view: Uint8Array, entry: ZipEntry, budget: Budg
     if (mode.includes('&') || type.includes('&')) return true;
     if (POURED_IN.test(type)) return true;
     if (mode === 'internal' || HYPERLINK.test(type)) continue;
-    if (!(LINKED_DATA.test(type) ? DATA_TARGET : LOCAL_TARGET).test(attrs.get('target') ?? '')) return true;
+    const target = attrs.get('target') ?? '';
+    if (HIDDEN_IN_TARGET.test(target) || !(LINKED_DATA.test(type) ? DATA_TARGET : LOCAL_TARGET).test(target)) return true;
   }
   return false;
 }

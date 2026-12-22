@@ -3,7 +3,7 @@
 // login chooses every byte, so each trick a zip or its type list allows is tried here.
 import { strToU8, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
-import { compoundFile } from './fixtures/office/compoundFile';
+import { compoundFile, patched, plainWordStream, type Tree } from './fixtures/office/compoundFile';
 import { officeFileRefused } from '../../../supabase/functions/_shared/office-file';
 import { verifyMagicBytes } from '../../../supabase/functions/_shared/magic-bytes';
 
@@ -270,8 +270,16 @@ describe('what a plain outer file can bring with it', () => {
   const no = async (file: Uint8Array) => expect(await officeFileRefused(DOCX, file)).toBe(true);
   const yes = async (file: Uint8Array) => expect(await officeFileRefused(DOCX, file)).toBe(false);
 
-  it('takes a chart\'s plain workbook and an equation, whatever they are called', async () => {
-    await yes(docx({ 'word/embeddings/sheet.xlsx': xlsx(), 'word/embeddings/o.bin': compoundFile({ 'Equation Native': new Uint8Array(50) }) }));
+  /** A compound file that asks for the program with this class id (its first bytes, as stored). */
+  const object = (tree: Tree, id: number[] = [0x06, 0x09, 0x02, 0x00]) => {
+    const file = compoundFile(tree);
+    const root = (new DataView(file.buffer).getUint32(48, true) + 1) * 512;
+    return patched(file, root + 80, [...id, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+  };
+  const word = { WordDocument: plainWordStream() };
+
+  it('takes a chart\'s plain workbook and an old Word object, whatever they are called', async () => {
+    await yes(docx({ 'word/embeddings/sheet.xlsx': xlsx(), 'word/embeddings/o.bin': object(word) }));
   });
 
   it('refuses an embedded file that would be refused by itself, under any name and at any depth', async () => {
@@ -299,17 +307,25 @@ describe('what a plain outer file can bring with it', () => {
   it('refuses a document poured in, and an object that is not wholly recognised', async () => {
     await no(docx(link(`${RELS}/aFChunk`, 'chunk.rtf', 'Internal')));
     await no(docx(link(`${RELS}/subDocument`, 'https://example.com/a.docx')));
-    const equation = { 'Equation Native': new Uint8Array(50) };
-    await no(docx({ 'word/embeddings/o.bin': compoundFile({ 'PowerPoint Document': new Uint8Array(50) }) }));
-    await no(docx({ 'word/embeddings/o.bin': compoundFile({ ...equation, 'PowerPoint Document': new Uint8Array(50) }) }));
-    await no(docx({ 'word/embeddings/o.bin': compoundFile({ '\x01Ole': new Uint8Array(20) }) }));
-    await yes(docx({ 'word/embeddings/o.bin': compoundFile({ ...equation, '\x01Ole': new Uint8Array(20) }) }));
-    await no(docx({ 'word/embeddings/o.bin': compoundFile({ ...equation, '\x01Ole': new Uint8Array(20).fill(1, 4, 5) }) }));
+    const embed = (o: Uint8Array) => docx({ 'word/embeddings/o.bin': o });
+    await no(embed(object({ 'PowerPoint Document': new Uint8Array(50) })));
+    await no(embed(object({ ...word, 'PowerPoint Document': new Uint8Array(50) })));
+    await no(embed(object({ '\x01Ole': new Uint8Array(20) })));
+    await yes(embed(object({ ...word, '\x01Ole': new Uint8Array(20) })));
+    await no(embed(object({ ...word, '\x01Ole': new Uint8Array(20).fill(1, 4, 5) })));
+  });
+
+  it('refuses an object whose class id names another program than its streams do', async () => {
+    const embed = (o: Uint8Array) => docx({ 'word/embeddings/o.bin': o });
+    await no(embed(object(word, [0x02, 0xCE, 0x02, 0x00]))); // the old equation editor
+    await no(embed(object(word, [0x20, 0x08, 0x02, 0x00]))); // Excel
+    await no(embed(compoundFile(word))); // none given
+    await no(embed(object({ 'Equation Native': new Uint8Array(50) }, [0x02, 0xCE, 0x02, 0x00])));
   });
 
   it('refuses a picture or workbook on another machine by its network name', async () => {
     for (const type of ['image', 'externalLinkPath']) {
-      for (const target of ['file://server/a', 'file:////server/a', '\\\\server\\a', '//server/a', '\\/server/a', '&#92;&#92;server/a', '%5c%5cserver/a']) {
+      for (const target of ['file://server/a', 'file:////server/a', '\\\\server\\a', '//server/a', '\\/server/a', '&#92;&#92;server/a', '%5c%5cserver/a', ' //server/a', '/ /server/a', '/\t/server/a', 'a.xlsx ', '\u00a0//server/a']) {
         await no(docx(link(`${RELS}/${type}`, target)));
       }
       for (const target of ['https://example.com/a?b=1&amp;c=2', 'file:///C:\\a.xlsx', 'Book 2.xlsx', '/Users/a/b.xlsx']) {

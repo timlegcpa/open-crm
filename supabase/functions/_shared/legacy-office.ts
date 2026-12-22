@@ -13,7 +13,27 @@ const VBA_NAMES = ['MACROS', 'VBA', '_VBA_PROJECT', '_VBA_PROJECT_CUR', 'PROJECT
 const LOCKED_NAMES = ['ENCRYPTEDPACKAGE', 'ENCRYPTIONINFO', '\x09DRMCONTENT'];
 /** Where a file of any kind is tucked inside: a packaged file (a program, say), or a newer Office file whole. */
 const PACKAGED_NAMES = ['\x01OLE10NATIVE', 'PACKAGE'];
-const REFUSED_NAMES = new Set([...VBA_NAMES, ...LOCKED_NAMES, ...PACKAGED_NAMES]);
+/** The old equation editor, whose reader could be made to run code; Microsoft removed it. */
+const EQUATION_NAMES = ['EQUATION NATIVE'];
+const REFUSED_NAMES = new Set([...VBA_NAMES, ...LOCKED_NAMES, ...PACKAGED_NAMES, ...EQUATION_NAMES]);
+
+/**
+ * The programs a file or an object in it may ask for, by class id: whatever its streams
+ * are called, this is what opens it. Word and Excel documents and charts, old and newer.
+ */
+const NO_CLASS = '0'.repeat(32);
+const officeClass = (id: string) => `${id}0000000000c000000000000046`;
+const WORD_CLASSES = ['060902', '000902'].map(officeClass);
+const EXCEL_CLASSES = ['200802', '210802', '100802', '110802'].map(officeClass);
+const KNOWN_CLASSES = new Set([NO_CLASS, ...WORD_CLASSES, ...EXCEL_CLASSES, officeClass('030802')]);
+
+/** What no file may hold, at any depth: a refused name, an unknown program, or a link to a file elsewhere. */
+function holdsRefused(file: Compound): boolean {
+  return file.entries.some((e) => REFUSED_NAMES.has(e.name)
+    || (e.type !== 2 && !KNOWN_CLASSES.has(e.classId))
+    // [MS-OLEDS] OLEStream: the first flag says the object is a link, not a copy.
+    || (e.type === 2 && e.name === '\x01OLE' && (reader(file.read(e)).u32(4) & 1) !== 0));
+}
 
 /**
  * True when a .doc or .xls carries macros, is locked with a password (so nobody
@@ -31,7 +51,7 @@ const REFUSED_NAMES = new Set([...VBA_NAMES, ...LOCKED_NAMES, ...PACKAGED_NAMES]
 export function legacyOfficeRefused(mime: string, view: Uint8Array): boolean {
   try {
     const file = readCompound(view);
-    if (file.entries.some((e) => REFUSED_NAMES.has(e.name))) return true;
+    if (holdsRefused(file)) return true;
     const streams = file.entries.filter((e) => e.type === 2);
     const word = streams.filter((e) => e.name === 'WORDDOCUMENT');
     const excel = streams.filter((e) => e.name === 'WORKBOOK' || e.name === 'BOOK');
@@ -42,25 +62,25 @@ export function legacyOfficeRefused(mime: string, view: Uint8Array): boolean {
   }
 }
 
-/** What an embedded object may hold: its document or equation, and the streams that draw or describe it. */
+/** What an embedded object may hold: its document, and the streams that draw or describe it. */
 // deno-lint-ignore no-control-regex -- the format names its own streams with control characters
-const EMBEDDED_KNOWN = /^(worddocument|[01]table|data|workbook|book|equation native|\x01ole|\x01compobj|\x02olepres\d{3}|\x03(objinfo|eprint|meta|print|pic)|\x05(document)?summaryinformation)$/i;
+const EMBEDDED_KNOWN = /^(worddocument|[01]table|data|workbook|book|\x01ole|\x01compobj|\x02olepres\d{3}|\x03(objinfo|eprint|meta|print|pic)|\x05(document)?summaryinformation)$/i;
 
 /**
  * The same question of an object embedded in a newer Office file. It passes only when it
- * is recognised whole: a plain Word or Excel document or an equation at its top, nothing
- * in it of a kind not listed above, and no link to a file elsewhere.
+ * is recognised whole: a plain Word or Excel document at its top, which
+ * its class id names too, and nothing in it of a kind not listed above.
  */
 export function embeddedObjectRefused(view: Uint8Array): boolean {
   try {
     const file = readCompound(view);
+    if (holdsRefused(file)) return true;
     const parts = file.entries.filter((e) => e.type !== 5);
     if (!parts.every((e) => e.type === 2 && file.top.has(e) && EMBEDDED_KNOWN.test(e.name))) return true;
     const named = (...names: string[]) => parts.filter((e) => names.includes(e.name));
     const [word, excel] = [named('WORDDOCUMENT'), named('WORKBOOK', 'BOOK')];
-    if (word.length + excel.length + named('EQUATION NATIVE').length === 0) return true;
-    // [MS-OLEDS] OLEStream: the first flag says the object is a link, not a copy.
-    if (named('\x01OLE').some((e) => (reader(file.read(e)).u32(4) & 1) !== 0)) return true;
+    if (word.length > 0 === excel.length > 0) return true;
+    if (!(word.length > 0 ? WORD_CLASSES : EXCEL_CLASSES).includes(file.classId)) return true;
     return !word.every((e) => plainWord(file, e)) || !excel.every((e) => plainWorkbook(file.read(e)));
   } catch {
     return true;
@@ -144,10 +164,12 @@ function reader(view: Uint8Array) {
   };
 }
 
-interface Entry { name: string; type: number; start: number; size: number; left: number; right: number; child: number }
+interface Entry { name: string; type: number; classId: string; start: number; size: number; left: number; right: number; child: number }
 
 interface Compound {
   entries: Entry[];
+  /** The program the whole file asks for. */
+  classId: string;
   /** What sits at its top level. */
   top: Set<Entry>;
   /** Everything in the same storage as an entry, itself included. */
@@ -218,7 +240,8 @@ function readCompound(view: Uint8Array): Compound {
     if (length !== (name.length + 1) * 2) bad();
     if (version === 4 && dir.u32(at + 124) !== 0) bad();
     slots.push({
-      name: name.toUpperCase(), type, start: dir.u32(at + 116), size: dir.u32(at + 120),
+      name: name.toUpperCase(), type, classId: Array.from(directory.subarray(at + 80, at + 96), (b) => b.toString(16).padStart(2, '0')).join(''),
+      start: dir.u32(at + 116), size: dir.u32(at + 120),
       left: dir.u32(at + 68), right: dir.u32(at + 72), child: dir.u32(at + 76),
     });
   }
@@ -263,6 +286,7 @@ function readCompound(view: Uint8Array): Compound {
 
   return {
     entries: slots.filter((e) => e !== null),
+    classId: root.classId,
     top,
     beside: (e) => [...(home.get(e) ?? bad())],
     read: (e) => {
