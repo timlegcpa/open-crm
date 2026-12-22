@@ -146,6 +146,19 @@ which nothing resends. `fax-sync` settles what was sent, brings in what was rece
 with `DOCUMENT_ENCRYPTION_KEY`) and deletes Sinch's copy. It polls because Sinch's callbacks are
 unsigned.
 
+## The document door
+
+`_shared/document-door.ts` is the only code that opens a stored document or signs a link to one.
+It first asks `document_object_locked(bucket, path)`, which says whether the optional virus scan
+found something in that object, or in the one an envelope was made from. Both buckets' storage
+policies ask the same question for the owner's browser. `src/__tests__/documentDoor.test.ts`
+fails when any other file reads a stored object.
+
+The lock (`document_locks`) is on the object's path, not a row: copies share an object, rows are
+deleted while it stays, and an object is never overwritten, so a path always holds the bytes that
+were scanned. No role the app uses can delete a lock. `document-scan` is the scanner's door
+(`next`, `file`, `result`), and `scripts/scan-worker.mjs` a scanner for it.
+
 ## Addresses an AI assistant set
 
 `contacts.email_unconfirmed_since` marks an address the connector wrote. Only the owner clears it
@@ -203,6 +216,7 @@ test harness:
 | `0022_client_emails` | Emails to one contact prepared with an AI assistant, one-time document links (only the token's hash is stored), and the mark on an address an assistant set, which blocks its emails, requests, reminders and start links until the owner confirms it. |
 | `0023_board_issues` | Issues inside a board card, the owner's setting for how long a card stays in Done, and the AI connector's issue and archive tools. |
 | `0024_mcp_delete_contact` | The check around the AI connector's contact delete: the exact name, the cap of 10 in 24 hours, and the count of what goes. The delete itself is `_shared/contact-delete.ts`, shared with the owner's. |
+| `0026_document_scan` | The optional virus scan: what was found on each document, the lock on an infected object, what the scanner was handed, and the owner's two emails. |
 
 Every migration states the schema's rules in its header, and
 `src/__tests__/db/invariants.test.ts` checks the migrated catalog against them (row-level

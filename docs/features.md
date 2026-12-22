@@ -78,7 +78,7 @@ domain (requests waiting, signatures needed, documents), a Profile page (passwor
 two-factor sign-in), and a daily email digest of what is waiting. Signed out after 30 minutes
 without activity.
 
-## Documents (`documents`, `0003_documents`)
+## Documents (`documents`, `0003_documents`, `0026_document_scan`)
 
 **Owner.** Every client's documents in folders, in two sections per contact (shared by the
 owner, uploaded by the client). Upload, preview (PDF, images, Office documents), annotate,
@@ -91,6 +91,14 @@ the owner shared; upload files (with each one's progress and result), and make f
 move and delete among their own. If the owner sets it up, files can come straight from Dropbox
 or Google Drive. Every upload has its bytes checked against its type and is encrypted before it
 is stored.
+
+**Virus scan.** Optional: it needs a scanner you run ([Virus scan](configuration.md#virus-scan)).
+A file with a virus in it reads "Infected, locked" in the owner's list and viewer, and nobody can
+open, download, fax, email or send it for signature; the client is told only that the file can't
+be opened. A file flagged for hidden instructions or active content reads "Suspicious content" and
+still opens. A file waiting for its scan reads "Not scanned yet" and opens as usual. With no
+scanner none of these labels appear. ClamAV, which the included worker uses, finds known viruses
+only.
 
 ## Secure messages (`messages`, `0004_messages`)
 

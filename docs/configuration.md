@@ -116,7 +116,65 @@ never changes an existing value. Do not edit them, and do not copy them between 
 | `SINCH_KEY_ID` | With the project | A Sinch access key's id. | As above. |
 | `SINCH_KEY_SECRET` | With the project | That key's secret. | As above. |
 | `SINCH_FAX_NUMBER` | With the project | Your fax number in Sinch, in E.164 (`+1...`). Faxes go out from it and arrive at it. | As above. |
+| `DOCUMENT_SCAN_SECRET` | For the virus scan | What your scanner proves itself with, at least 32 characters (`openssl rand -hex 32`). Whoever holds it can read documents that wait for a scan. See [Virus scan](#virus-scan). | `document-scan` refuses every call, nothing is scanned and no screen mentions scanning. A file found infected earlier stays locked. |
 | `RESEND_WEBHOOK_SECRET` | No | The signing secret of a Resend webhook pointed at `https://<ref>.supabase.co/functions/v1/esign-resend-webhook`. | The webhook answers 503 and e-sign emails show no delivered or opened time. |
+
+## Virus scan
+
+Optional, and off until you set it up. You run a small worker on a machine of your own with
+[ClamAV](https://www.clamav.net). It asks your project which documents wait, streams each one
+into ClamAV and reports the answer. It only calls out, so the machine needs no open port, and it
+writes no file.
+
+1. On that machine, install ClamAV's daemon and its updater (on Debian or Ubuntu,
+   `sudo apt install clamav-daemon clamav-freshclam`) and Node 22 or later. In `clamd.conf`, set
+   `StreamMaxLength`, `MaxFileSize` and `MaxScanSize` to `30M` or more: uploads go up to 25 MB.
+   ClamAV refuses a longer stream, and calls a file clean without reading what lies past the
+   other two.
+2. Set the secret on your project, and deploy the functions:
+   `npx supabase secrets set DOCUMENT_SCAN_SECRET=<openssl rand -hex 32>`, then
+   `npx supabase db push` and `npx supabase functions deploy --use-api`.
+3. Copy `scripts/scan-worker.mjs` to the machine (it needs nothing else from this repository),
+   with a settings file only its user can read:
+
+   | Variable | What it is |
+   | --- | --- |
+   | `DOCUMENT_SCAN_URL` | `https://<project-ref>.supabase.co/functions/v1/document-scan` |
+   | `DOCUMENT_SCAN_SECRET` | The same secret. |
+   | `CLAMD_SOCKET` | clamd's socket, when it is not `/var/run/clamav/clamd.ctl`. The worker's user must be able to open it. |
+   | `CLAMD_HOST`, `CLAMD_PORT` | clamd over TCP instead; the port defaults to 3310. That connection is not encrypted, so keep it on the same machine or a private network. |
+
+4. Run `node --env-file=scan.env scan-worker.mjs`, as a service that restarts. It looks for new
+   files every minute; with `--once` it works through what waits and stops, for a timer.
+   Everything already stored is scanned too, oldest first.
+
+What it does: a file in which a virus is found is locked. Nobody can open, download, fax, email
+or send it for signature, in the CRM, the portal or through the AI connector, and envelopes made
+from it are locked too. You get one email about it. If files wait more than a day you get one
+email a day, from the daily digest schedule (`npm run schedules:install`). A file not scanned yet
+opens as usual, whether or not the scanner runs.
+
+What it does not do:
+
+- ClamAV finds known viruses only. A clean result is not a promise that a file is safe.
+- A file is scanned once, soon after it arrives. It is not scanned again when signatures improve.
+- Until it is scanned a file can be opened. A link signed just before a lock works until it
+  expires (up to 5 minutes, 30 for the pages of an envelope draft).
+- Received faxes are scanned once filed to a contact. A PDF uploaded straight into an envelope
+  is scanned once its signed copy is filed.
+- The worker here reports viruses only. The interface also takes findings about text written to
+  steer an AI assistant and about active content (macros, scripts), for a scanner that looks for
+  them; those files are marked Suspicious content and still open.
+
+**A false alarm.** Nothing in the app lifts a lock. If you are certain, run this in the SQL
+editor, with the document's id from its address in the CRM (`/documents/<id>`):
+
+```sql
+delete from public.document_locks
+ where storage_path = (select storage_path from public.client_documents where id = '<id>');
+update public.client_documents set virus_name = null
+ where storage_path = (select storage_path from public.client_documents where id = '<id>');
+```
 
 ## Script inputs
 
