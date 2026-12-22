@@ -3,8 +3,9 @@ import { getSupabase } from '@/lib/supabase';
 import { invokeEdge } from '@/lib/edge';
 
 /**
- * Faxes: the log the owner reads, and the calls to crm-fax and fax-sync. The browser only
- * ever READS the table (0021_faxes.sql); every act is an edge function's.
+ * Faxes: the log the owner reads, and the calls to crm-fax and fax-sync. The browser
+ * only READS faxes (0021_faxes.sql); every act on one is an edge function's. The list of
+ * numbers an assistant may fax is the owner's to change, through fax_number_set.
  */
 
 export const faxKeys = {
@@ -13,6 +14,7 @@ export const faxKeys = {
   waiting: () => ['faxes', 'waiting'] as const,
   waitingCount: () => ['faxes', 'waiting', 'count'] as const,
   sent: () => ['faxes', 'sent'] as const,
+  allowed: () => ['faxes', 'allowed'] as const,
   forDocument: (documentId: string) => ['faxes', 'document', documentId] as const,
 };
 
@@ -62,6 +64,17 @@ export async function countWaiting(): Promise<number> {
     .eq('direction', 'inbound').is('filed_at', null).is('dismissed_at', null);
   if (error) throw error;
   return count ?? 0;
+}
+
+/** The numbers an AI assistant may fax (fax_numbers). */
+export async function listAllowedNumbers(): Promise<string[]> {
+  const { data, error } = await getSupabase().from('fax_numbers').select('number').order('created_at', { ascending: false });
+  if (error) throw error;
+  return z.array(z.object({ number: z.string() })).parse(data ?? []).map((r) => r.number);
+}
+export async function setAllowedNumber(v: { number: string; allowed: boolean }): Promise<void> {
+  const { error } = await getSupabase().rpc('fax_number_set', { p_number: v.number, p_allowed: v.allowed });
+  if (error) throw error;
 }
 
 const statusSchema = z.object({ configured: z.boolean(), fax_number: z.string().nullable() });

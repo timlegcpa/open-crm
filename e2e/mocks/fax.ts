@@ -8,6 +8,7 @@ const fax = (row: Row): Row => ({
 
 /** Faxes (0021): faxing is set up, with one received fax waiting to be filed. */
 export const faxTables = {
+  fax_numbers: [] as Row[],
   faxes: [fax({ id: '00000000-0000-4000-8000-000000000a01', direction: 'inbound', status: 'received', remote_number: '+15555550142' })],
 };
 

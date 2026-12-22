@@ -34,5 +34,6 @@ test("a contact's PDF is faxed after a last look, and shows on the Faxes page", 
   expect(sends().map((c) => c.json)).toEqual([expect.objectContaining({ contact_id: ID.ada, document_id: AGREEMENT_DOC, to: '+15555550142' })]);
 
   await page.goto('/faxes');
+  await expect(page.getByRole('heading', { name: 'Numbers your assistant may fax' })).toBeVisible();
   await expect(page.getByRole('row', { name: /Service agreement\.pdf/ })).toContainText('(555) 555-0142');
 });

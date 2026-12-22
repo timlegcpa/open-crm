@@ -122,6 +122,7 @@ beforeAll(async () => {
   const { rows } = await db.query<{ id: string }>(
     `INSERT INTO public.mcp_oauth_grants (client_id, scope, approved_by, approved_at, absolute_expires_at, consent_version)
      VALUES ('mcpc_${'c'.repeat(43)}', 'mcp:crm', $1, now(), now() + interval '30 days', public.mcp_consent_version()) RETURNING id`, [OWNER_ID]);
+  await db.query(`INSERT INTO public.fax_numbers (number) VALUES ('+15555550142')`);
   await db.query(`INSERT INTO public.mcp_oauth_tokens (grant_id, token_hash, kind, expires_at) VALUES ($1, $2, 'access', now() + interval '1 hour')`,
     [rows[0].id, await sha256Hex(TOKEN)]);
 }, 60_000);
@@ -196,6 +197,21 @@ describe('fax tools', () => {
     expect(foreign).toEqual(missing);
     expect(foreign.isError).toBe(true);
     expect((await preview({ document_id: await seedDocument(contact, 'a.png', 'image/png') })).text).toContain('Only a PDF');
+  });
+
+  it('a number the owner has not allowed gets no preview, and one removed after the preview gets no fax', async () => {
+    const refused = await preview({ fax_number: '555-555-0199' });
+    expect([refused.isError, refused.json]).toEqual([true, {}]);
+    expect(refused.text).toContain('Numbers your assistant may fax');
+    const p = (await preview()).json;
+    await db.query(`DELETE FROM public.fax_numbers`);
+    try {
+      const sent = await call('send_fax', sendArgs(p));
+      expect([sent.isError, sent.text]).toEqual([true, expect.stringContaining('has not allowed')]);
+    } finally {
+      await db.query(`INSERT INTO public.fax_numbers (number) VALUES ('+15555550142')`);
+    }
+    expect([faxed, mails]).toEqual([[], []]);
   });
 
   it('says plainly that faxing is not set up', async () => {

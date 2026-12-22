@@ -112,7 +112,8 @@ describe('the one right to send', () => {
 
   it('records the connector as the source when it asked', async () => {
     await session(db, asServer, async (tx) => {
-      await claim(tx, { via: 'mcp' });
+      await claim(tx, { number: '+15555550143' });
+      expect(await claim(tx, { via: 'mcp', number: '+15555550143', contact: contactB, doc: docB })).toEqual({ outcome: 'claimed' });
       expect((await audits(tx, 'mcp_send_fax'))[0].details.source).toBe('mcp');
     });
   });
@@ -152,6 +153,61 @@ describe('the one right to send', () => {
       await tx.query(`UPDATE public.faxes SET created_at = now() - interval '31 minutes' WHERE id = $1`, [id]);
       expect(await claim(tx)).toEqual({ outcome: 'claimed' });
     });
+  });
+});
+
+describe('the numbers the connector may fax', () => {
+  const allowed = async (tx: Tx) => (await tx.query<{ number: string }>(`SELECT number FROM public.fax_numbers ORDER BY number`)).rows.map((r) => r.number);
+  const set = (tx: Tx, number: string, on: boolean) => tryIn(tx, `SELECT public.fax_number_set($1, $2)`, [number, on]);
+  const preview = async (tx: Tx, doc: string) =>
+    (await tx.query<{ r: { outcome: string } }>(`SELECT public.mcp_preview_fax($1, $2, $3, $4, NULL, NULL) AS r`, [contactA, doc, NUMBER, OWNER_ID])).rows[0].r.outcome;
+
+  it('any other number is refused in the claim and in the preview, and nothing is written but the refusal', async () => {
+    await session(db, asServer, async (tx) => {
+      const id = randomUUID();
+      expect(await claim(tx, { id, via: 'mcp' })).toEqual({ outcome: 'number_not_allowed' });
+      expect(await claim(tx, { id, via: 'anything' })).toEqual({ outcome: 'number_not_allowed' });
+      expect(await faxRow(tx, id)).toBeUndefined();
+      expect(await allowed(tx)).toEqual([]);
+      expect(await preview(tx, docA)).toBe('number_not_allowed');
+      expect(await preview(tx, docB)).toBe('not_found');
+      expect((await audits(tx, 'mcp_preview_fax')).map((a) => a.details.reason)).toEqual(['number_not_allowed']);
+    });
+  });
+
+  it("the owner's own fax allows its number; the connector's never adds one", async () => {
+    await session(db, asServer, async (tx) => {
+      await claim(tx);
+      expect(await allowed(tx)).toEqual([NUMBER]);
+      expect(await claim(tx, { via: 'mcp', contact: contactB, doc: docB })).toEqual({ outcome: 'claimed' });
+      expect(await claim(tx, { via: 'mcp', number: '+15555550143' })).toEqual({ outcome: 'number_not_allowed' });
+      expect(await allowed(tx)).toEqual([NUMBER]);
+    });
+  });
+
+  it('only the owner adds and removes one, audited by its last four digits', async () => {
+    await session(db, asOwner, async (tx) => {
+      expect(await set(tx, NUMBER, true)).toBeNull();
+      expect(await allowed(tx)).toEqual([NUMBER]);
+      expect(await set(tx, '+441632960960', true)).toContain('check constraint');
+      await tx.exec('SET LOCAL ROLE service_role');
+      expect(await preview(tx, docA)).toBe('ok');
+      expect(await tryIn(tx, `DELETE FROM public.fax_numbers`)).toContain('permission denied');
+      expect(await tryIn(tx, `SELECT public.fax_number_set($1, true)`, [NUMBER])).toContain('permission denied');
+      await tx.exec('SET LOCAL ROLE authenticated');
+      expect(await set(tx, NUMBER, false)).toBeNull();
+      expect(await allowed(tx)).toEqual([]);
+      await tx.exec('RESET ROLE');
+      expect((await audits(tx, 'fax_number_allowed')).map((a) => a.details)).toEqual([{ source: 'crm', last_four: '0142' }]);
+      expect(await audits(tx, 'fax_number_removed')).toHaveLength(1);
+    });
+    for (const who of [clientA, user(randomUUID())]) {
+      await expect(as(db, who, `SELECT public.fax_number_set($1, true)`, [NUMBER])).rejects.toThrow('owner required');
+      expect(await as(db, who, `SELECT * FROM public.fax_numbers`)).toEqual([]);
+      await expectDenied(as(db, who, `INSERT INTO public.fax_numbers (number) VALUES ($1)`, [NUMBER]));
+    }
+    await expectDenied(as(db, asOwner, `INSERT INTO public.fax_numbers (number) VALUES ($1)`, [NUMBER]));
+    await expectDenied(as(db, asAnon, `SELECT public.fax_number_set($1, true)`, [NUMBER]));
   });
 });
 
@@ -324,6 +380,7 @@ describe("the connector's reads", () => {
 
   it('a preview is recorded only when it found the file', async () => {
     await session(db, asServer, async (tx) => {
+      await tx.query(`INSERT INTO public.fax_numbers (number) VALUES ($1)`, [NUMBER]);
       const preview = async (doc: string) =>
         (await tx.query<{ r: { outcome: string } }>(`SELECT public.mcp_preview_fax($1, $2, $3, $4, NULL, NULL) AS r`, [contactA, doc, NUMBER, OWNER_ID])).rows[0].r.outcome;
       expect(await preview(docB)).toBe('not_found');

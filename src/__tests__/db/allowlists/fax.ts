@@ -1,7 +1,11 @@
 import type { DomainAllowlist } from './types';
 
-/** 0021_faxes. Every function is the server's: the owner's browser reads the table, never writes. */
+/** 0021_faxes. The owner's browser reads, and may only change the numbers an assistant may fax. */
 export const allowlist: DomainAllowlist = {
+  authenticatedCallable: ['fax_number_set(text,boolean)'],
+  definerWriteExempt: {
+    'fax_number_set(text,boolean)': 'owner only: a View-as-client session is a client session, which never passes is_owner()',
+  },
   serverRpcs: [
     'fax_audit(text,uuid,text,jsonb,text,text)',
     'fax_source(uuid,uuid,text)',

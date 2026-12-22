@@ -2216,7 +2216,7 @@ describe('the consent version', () => {
       const listed = await call<Array<{ id: string }>>(tx, 'mcp_list_grants');
       return { ...result, listed: listed.map((g) => g.id), fresh, old };
     });
-    expect(out.current).toBe(3);
+    expect(out.current).toBe(4);
     expect(out.freshVersion).toBe(out.current);
     expect(out.freshAuth).toMatchObject({ grant_id: out.fresh });
     expect(out.oldAuth).toBeNull();

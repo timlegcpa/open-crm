@@ -45,6 +45,8 @@ export interface EnvelopeSnapshot {
     id: string; role: SignerRole; order: number; email: string; name: string | null; status: string;
     phone_last_four: string | null; invited_at: string | null; first_viewed_at: string | null; signed_at: string | null;
     on_record: boolean; phone_current: boolean;
+    /** The connector set this address and the owner has not confirmed it. */
+    address_unconfirmed: boolean;
   }>;
   boxes: Array<{
     signer_id: string; page_index: number; field_type: 'signature' | 'date';
@@ -68,7 +70,7 @@ export function canonicalEnvelope(s: EnvelopeSnapshot): string {
     s.envelope.title, s.envelope.status, s.envelope.verification_level, s.envelope.draft_revision, s.envelope.created_via,
     s.documents.map((d) => [d.id, d.file_name, d.page_count, d.on_file]),
     s.pages.map((p) => [p.document_id, p.source_page_index]),
-    s.signers.map((p) => [p.id, p.role, p.email, p.name, p.status === 'viewed' ? 'invited' : p.status, p.phone_last_four, p.on_record, p.phone_current]),
+    s.signers.map((p) => [p.id, p.role, p.email, p.name, p.status === 'viewed' ? 'invited' : p.status, p.phone_last_four, p.on_record, p.phone_current, p.address_unconfirmed]),
     s.boxes.map((b) => [b.signer_id, b.page_index, b.field_type, Number(b.x), Number(b.y), Number(b.width), Number(b.height), b.required]),
   ]);
 }
@@ -93,6 +95,8 @@ function recordProblems(s: EnvelopeSnapshot, signers: EnvelopeSnapshot['signers'
       out.push(p.role === 'other'
         ? 'It has a signer who is neither the contact nor the spouse, so the owner sends to them from the CRM.'
         : `The ${who}'s address on the record changed since this envelope was made. ${again}`);
+    } else if (p.address_unconfirmed) {
+      out.push(`The ${who}'s email address was set by an AI assistant and the owner has not confirmed it. Ask your user to check it and press Confirm address on the contact's record in the CRM. You cannot confirm it for them.`);
     } else if (s.envelope.verification_level === 'high' && !p.phone_current) {
       out.push(`The ${who}'s phone number on the record changed since this envelope was made. ${again}`);
     }

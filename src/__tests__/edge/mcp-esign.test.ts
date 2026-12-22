@@ -730,7 +730,38 @@ describe('after it is sent', () => {
     expect((await call('resend_esign_invite', await go(r, { signer: 'contact' }))).isError).toBe(false);
   });
 
-  it.each(CHANGES)('%s landing after the check stops a send and a resend', async (_what, args, change) => {
+  const mark = (r: Ready, own: boolean, spouse: boolean) => w.q(
+    `UPDATE public.contacts SET email_unconfirmed_since = $2, spouse_email_unconfirmed_since = $3 WHERE id = $1`,
+    [r.contact, own ? new Date().toISOString() : null, spouse ? new Date().toISOString() : null]);
+  const BOTH = { signers: ['contact', 'spouse'] };
+  const BOTH_BOXES = [BOXES[0], { page: 1, signer: 'spouse', type: 'signature', label: 'Second signature' }];
+
+  it("an address the assistant set gets no envelope until the owner confirms it, the contact's or the spouse's", async () => {
+    for (const [own, spouse, who] of [[true, false, 'contact'], [false, true, 'spouse']] as const) {
+      const r = await ready(BOTH, BOTH_BOXES);
+      await mark(r, own, spouse);
+      expect((await review(r)).problems.join(' ')).toContain(`The ${who}'s email address was set by an AI assistant`);
+      const out = await call('send_esign_envelope', await go(r));
+      expect([out.isError, out.text]).toEqual([true, expect.stringContaining('press Confirm address')]);
+      expect((await w.q(`SELECT status FROM public.esign_envelopes WHERE id = $1`, [r.envelope]))).toEqual([{ status: 'draft' }]);
+      expect(w.emails).toEqual([]);
+    }
+    // The spouse is not asked to sign, so their address holds nothing back.
+    const alone = await ready();
+    await mark(alone, false, true);
+    expect((await call('send_esign_envelope', await go(alone))).isError).toBe(false);
+  });
+
+  it('nor a new link; the other signer still gets theirs', async () => {
+    const r = await sentOne(BOTH, BOTH_BOXES);
+    await mark(r, false, true);
+    expect((await call('resend_esign_invite', await go(r, { signer: 'spouse' }))).text).toContain('press Confirm address');
+    expect(w.emails).toEqual([]);
+    expect((await call('resend_esign_invite', await go(r, { signer: 'contact' }))).isError).toBe(false);
+  });
+
+  const LATE: typeof CHANGES = [...CHANGES, ['an address the assistant set', {}, (r) => mark(r, true, false), /Confirm address/]];
+  it.each(LATE)('%s landing after the check stops a send and a resend', async (_what, args, change) => {
     const draft = await ready(args);
     const sendArgs = await go(draft);
     const onAttempt = (r: Ready): McpCrmDeps['db'] => ({

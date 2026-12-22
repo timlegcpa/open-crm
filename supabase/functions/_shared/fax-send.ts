@@ -62,7 +62,7 @@ export type FaxSendResult =
   /** This id was used before; nothing was sent now. */
   | ({ outcome: 'existing' } & FaxState)
   /** Nothing was sent, and nothing was recorded as sent. */
-  | { outcome: 'not_set_up' | 'not_found' | 'not_pdf' | 'too_large' | 'unreadable' | 'unreachable' | 'changed' | 'id_taken' | 'in_progress' | 'unconfirmed' };
+  | { outcome: 'not_set_up' | 'not_found' | 'not_pdf' | 'too_large' | 'unreadable' | 'unreachable' | 'changed' | 'id_taken' | 'in_progress' | 'unconfirmed' | 'number_not_allowed' };
 
 export interface FaxSender {
   configured: boolean;

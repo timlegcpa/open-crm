@@ -8,6 +8,9 @@
 --     with the same id answers what is stored and sends nothing.
 --   * An answer that does not say what happened is 'unknown'. It is never resent; only a
 --     record found at the provider under our own label settles it (fax_settle).
+--   * The connector faxes only a number in fax_numbers: one the owner has faxed from the CRM
+--     or added there. Its go-ahead is a flag the assistant sets, and it reads what clients
+--     wrote, so a number taken from a message must not be enough to send a document out.
 --   * A status moves forward only. A late answer never overwrites a settled row.
 --   * A document is sent only for the contact it belongs to. Another contact's document
 --     and a missing one get the same answer.
@@ -17,8 +20,8 @@
 --     object, and nothing here deletes an object.
 --   * The provider's copy is deleted only for a row this database has settled or holds
 --     (fax_copies_to_clear).
---   * Every function is the server's alone. The owner's browser reads the table and
---     writes nothing; a client sees none of it.
+--   * Every function is the server's alone. The owner's browser reads the tables and
+--     writes only its list of allowed numbers, through fax_number_set; a client sees none of it.
 
 CREATE TABLE public.faxes (
   -- For a sent fax, the request id the caller made: the lock against sending twice.
@@ -93,6 +96,22 @@ CREATE TRIGGER trg_faxes_forget_contact
   BEFORE UPDATE OF contact_id ON public.faxes
   FOR EACH ROW EXECUTE FUNCTION public.faxes_forget_contact();
 
+-- The numbers the connector may fax. Only the owner's own acts add one: sending there from
+-- the CRM (fax_claim_send), or adding it on the Faxes page (fax_number_allow).
+CREATE TABLE public.fax_numbers (
+  number text PRIMARY KEY CHECK (number ~ '^\+1[2-9][0-9]{9}$'),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+COMMENT ON TABLE public.fax_numbers IS
+  'Numbers an AI assistant may fax. Added by the owner only: by faxing one from the CRM, or on the Faxes page.';
+
+ALTER TABLE public.fax_numbers ENABLE ROW LEVEL SECURITY;
+CREATE POLICY fax_numbers_mfa_gate ON public.fax_numbers AS RESTRICTIVE FOR ALL TO authenticated
+  USING ((SELECT public.mfa_session_ok())) WITH CHECK ((SELECT public.mfa_session_ok()));
+CREATE POLICY fax_numbers_owner_select ON public.fax_numbers
+  FOR SELECT TO authenticated USING ((SELECT public.is_owner()));
+
 ALTER TABLE public.faxes ENABLE ROW LEVEL SECURITY;
 CREATE POLICY faxes_mfa_gate ON public.faxes AS RESTRICTIVE FOR ALL TO authenticated
   USING ((SELECT public.mfa_session_ok())) WITH CHECK ((SELECT public.mfa_session_ok()));
@@ -112,6 +131,31 @@ AS $$
 BEGIN
   PERFORM public.mcp_audit_row(p_actor, p_action,
     p_details || jsonb_build_object('source', CASE WHEN p_via = 'mcp' THEN 'mcp' ELSE 'crm' END), p_ip, p_user_agent);
+END;
+$$;
+
+-- The owner adds or removes a number the connector may fax. True when something changed.
+CREATE FUNCTION public.fax_number_set(p_number text, p_allowed boolean)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF NOT public.is_owner() THEN
+    RAISE EXCEPTION 'owner required' USING ERRCODE = '42501';
+  END IF;
+  IF p_allowed THEN
+    INSERT INTO public.fax_numbers (number) VALUES (p_number) ON CONFLICT DO NOTHING;
+  ELSE
+    DELETE FROM public.fax_numbers WHERE number = p_number;
+  END IF;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+  PERFORM public.mcp_audit_row(auth.uid(), CASE WHEN p_allowed THEN 'fax_number_allowed' ELSE 'fax_number_removed' END,
+    jsonb_build_object('source', 'crm', 'last_four', right(p_number, 4)), NULL, NULL);
+  RETURN true;
 END;
 $$;
 
@@ -160,6 +204,7 @@ $$;
 --   in_progress   the same document is already on its way to that number
 --   unconfirmed   a fax of it to that number has had no answer for less than 30 minutes
 --   changed       the stored file is not the one that was read
+--   number_not_allowed  the connector asked, and the number is not in fax_numbers
 CREATE FUNCTION public.fax_claim_send(
   p_id uuid, p_contact_id uuid, p_document_id uuid, p_number text, p_storage_path text,
   p_via text, p_actor uuid, p_ip text, p_user_agent text)
@@ -191,6 +236,10 @@ BEGIN
   IF v_path IS DISTINCT FROM p_storage_path THEN
     RETURN jsonb_build_object('outcome', 'changed');
   END IF;
+  -- Anything but the owner's own send is held to the list.
+  IF p_via IS DISTINCT FROM 'crm' AND NOT EXISTS (SELECT 1 FROM public.fax_numbers n WHERE n.number = p_number) THEN
+    RETURN jsonb_build_object('outcome', 'number_not_allowed');
+  END IF;
 
   IF EXISTS (SELECT 1 FROM public.faxes f
               WHERE f.document_id = p_document_id AND f.remote_number = p_number
@@ -205,6 +254,9 @@ BEGIN
     -- Another call holds this id, or this document is already going to this number.
     RETURN jsonb_build_object('outcome', 'in_progress');
   END;
+  IF p_via = 'crm' THEN
+    INSERT INTO public.fax_numbers (number) VALUES (p_number) ON CONFLICT DO NOTHING;
+  END IF;
 
   PERFORM public.fax_audit(p_via, p_actor, CASE WHEN p_via = 'mcp' THEN 'mcp_send_fax' ELSE 'fax_sent' END,
     jsonb_build_object('fax_id', p_id, 'contact_id', p_contact_id, 'document_id', p_document_id, 'outcome', 'attempt'),
@@ -478,7 +530,8 @@ BEGIN
 END;
 $$;
 
--- fax_source, recorded as the connector's read when it found the file.
+-- fax_source, recorded as the connector's read when it found the file. A number the owner has
+-- not allowed is refused here already, so nobody is asked to confirm a fax that cannot go.
 CREATE FUNCTION public.mcp_preview_fax(
   p_contact_id uuid, p_document_id uuid, p_number text, p_actor uuid, p_ip text, p_user_agent text)
 RETURNS jsonb
@@ -488,6 +541,12 @@ AS $$
 DECLARE
   v_source jsonb := public.fax_source(p_contact_id, p_document_id, p_number);
 BEGIN
+  IF v_source ->> 'outcome' = 'ok' AND NOT EXISTS (SELECT 1 FROM public.fax_numbers n WHERE n.number = p_number) THEN
+    PERFORM public.mcp_audit_row(p_actor, 'mcp_preview_fax',
+      jsonb_build_object('contact_id', p_contact_id, 'document_id', p_document_id, 'outcome', 'refused', 'reason', 'number_not_allowed'),
+      p_ip, p_user_agent);
+    RETURN jsonb_build_object('outcome', 'number_not_allowed');
+  END IF;
   IF v_source ->> 'outcome' = 'ok' THEN
     PERFORM public.mcp_audit_row(p_actor, 'mcp_preview_fax',
       jsonb_build_object('contact_id', p_contact_id, 'document_id', p_document_id), p_ip, p_user_agent);
@@ -500,12 +559,14 @@ $$;
 -- Privileges
 -- ---------------------------------------------------------------------------
 
-REVOKE ALL ON public.faxes FROM PUBLIC, anon, authenticated, service_role;
-GRANT SELECT ON public.faxes TO authenticated;
+REVOKE ALL ON public.faxes, public.fax_numbers FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON public.faxes, public.fax_numbers TO authenticated;
+GRANT SELECT, INSERT ON public.fax_numbers TO service_role;
 GRANT SELECT, INSERT, UPDATE ON public.faxes TO service_role;
 
 REVOKE ALL ON FUNCTION
   public.faxes_forget_contact(),
+  public.fax_number_set(text, boolean),
   public.fax_audit(text, uuid, text, jsonb, text, text),
   public.fax_source(uuid, uuid, text),
   public.fax_claim_send(uuid, uuid, uuid, text, text, text, uuid, text, text),
@@ -540,3 +601,6 @@ GRANT EXECUTE ON FUNCTION
   public.mcp_list_faxes(integer, uuid, text, text),
   public.mcp_preview_fax(uuid, uuid, text, uuid, text, text)
 TO service_role;
+
+-- The owner's own act (it checks is_owner itself).
+GRANT EXECUTE ON FUNCTION public.fax_number_set(text, boolean) TO authenticated;

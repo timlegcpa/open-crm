@@ -156,3 +156,22 @@ describe('Send as fax', () => {
     expect(screen.getByRole('button', { name: 'Back' })).toBeInTheDocument();
   });
 });
+
+describe('the numbers an assistant may fax', () => {
+  it('lists them, adds a whole number only, and removes one', async () => {
+    fake.state.tables.fax_numbers = [{ number: '+15555550142', created_at: '2026-10-01T15:00:00Z' }];
+    show(<FaxesPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove (555) 555-0142' }));
+    await waitFor(() => expect(fake.state.rpcCalls).toContainEqual({ name: 'fax_number_set', args: { p_number: '+15555550142', p_allowed: false } }));
+
+    const allow = screen.getByRole('button', { name: 'Allow' });
+    const input = screen.getByLabelText('Fax number to allow');
+    fireEvent.change(input, { target: { value: '555-01' } });
+    expect(allow).toBeDisabled();
+    fireEvent.change(input, { target: { value: '555 555 0199' } });
+    await waitFor(() => expect(allow).toBeEnabled());
+    fireEvent.click(allow);
+    await waitFor(() => expect(fake.state.rpcCalls).toContainEqual({ name: 'fax_number_set', args: { p_number: '+15555550199', p_allowed: true } }));
+    await waitFor(() => expect(input).toHaveValue(''));
+  });
+});

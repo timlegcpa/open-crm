@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHeader, TableRow } from '@/components
 import { downloadBlob } from '@/lib/download';
 import { getErrorMessage } from '@/lib/errors';
 import { formatDateTime, NO_VALUE_TEXT, toISODate } from '@/lib/format';
+import { AllowedNumbers } from './AllowedNumbers';
 import { checkForFaxes, FAX_LIST_LIMIT, FAX_SETUP_QUERY, faxConfirmation, faxKeys, listSent, listWaiting, type FaxRow } from './api';
 import { ReceivedFaxDialog } from './ReceivedFaxDialog';
 import { faxNumberText, faxProblem, faxStatus, pagesText } from './words';
@@ -116,6 +117,7 @@ export function FaxesPage() {
               )}
               {sent.data?.length === FAX_LIST_LIMIT && <p className={LINE}>Showing the newest {FAX_LIST_LIMIT}.</p>}
             </Panel>
+            <AllowedNumbers />
           </>
         )}
       </div>

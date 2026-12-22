@@ -62,6 +62,8 @@ export const AUDIT_ACTION_LABELS: Record<string, string> = {
   fax_viewed: 'Received fax opened',
   fax_filed: 'Received fax filed',
   fax_dismissed: 'Received fax dismissed',
+  fax_number_allowed: 'Fax number allowed for the assistant',
+  fax_number_removed: 'Fax number no longer allowed for the assistant',
   // Messages (written by the key table's trigger)
   messages_key_created: 'Messages encryption set up',
   messages_key_rewrapped: 'Messages password or recovery key changed',
