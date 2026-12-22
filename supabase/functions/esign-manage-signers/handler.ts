@@ -73,6 +73,7 @@ export const MANAGE_SIGNERS_ERRORS = [
   'not_found',
   'not_draft',
   'name_on_contact',
+  'contact_changed',
 ] as const;
 
 export interface ManageSignersDeps {
@@ -123,6 +124,7 @@ async function linkContact(deps: SignerDeps, input: {
   lastName: string;
   role: SignerRole | undefined;
   contactId: string | null;
+  onlyOnContact?: boolean;
 }): Promise<{ contactId: string; asCoSigner: boolean }> {
   const { email } = input;
   if (input.contactId) {
@@ -134,7 +136,7 @@ async function linkContact(deps: SignerDeps, input: {
       const primaryMatches = (linked.email ?? '').trim().toLowerCase() === email;
       const spouseMatches = (linked.spouse_email ?? '').trim().toLowerCase() === email;
       if (primaryMatches || spouseMatches) return { contactId: linked.id, asCoSigner: spouseMatches && !primaryMatches };
-      if (input.role === 'co_signer' && !(linked.spouse_email ?? '').trim()) {
+      if (!input.onlyOnContact && input.role === 'co_signer' && !(linked.spouse_email ?? '').trim()) {
         const backfill: Row = { spouse_email: email };
         if (input.firstName) backfill.spouse_first_name = input.firstName;
         if (input.lastName) backfill.spouse_last_name = input.lastName;
@@ -144,6 +146,9 @@ async function linkContact(deps: SignerDeps, input: {
     }
     // A contact that does not carry this address is never linked: fall through to
     // matching by the address itself.
+  }
+  if (input.onlyOnContact) {
+    throw new HttpError(409, 'The contact changed while the draft was being made. Read the contact again and retry.', 'contact_changed');
   }
 
   const pattern = exactIlike(email);
@@ -180,12 +185,17 @@ export async function insertSigner(
     role: SignerRole | undefined;
     order: number;
     contactId: string | null;
+    /**
+     * The connector's: the address must be the contact's or the spouse's right now. Without it
+     * an address that is neither goes onto a contact, or makes one, as if the owner had typed it.
+     */
+    onlyOnContact?: boolean;
     /** E.164, or null for none. */
     phone: string | null;
   },
 ): Promise<{ signerId: string; contactId: string }> {
   const { envelopeId, email, firstName, lastName, role } = input;
-  const link = await linkContact(deps, { email, firstName, lastName, role, contactId: input.contactId });
+  const link = await linkContact(deps, { email, firstName, lastName, role, contactId: input.contactId, onlyOnContact: input.onlyOnContact });
   const row: Row = {
     envelope_id: envelopeId,
     contact_id: link.contactId,

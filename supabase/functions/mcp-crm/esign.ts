@@ -273,13 +273,9 @@ export function createEsignArm(deps: EsignArmDeps): EsignArm {
           envelopeId, fileName, sourceDocumentId: input.document.id, bytes: () => Promise.resolve(bytes),
         }, log);
         for (const [order, s] of input.signers.entries()) {
-          const linked = await insertSigner({ db, piiKey: deps.piiKey }, {
-            envelopeId, email: s.email, firstName: s.firstName, lastName: s.lastName, role: s.role, order, contactId: input.contactId, phone: s.phone,
+          await insertSigner({ db, piiKey: deps.piiKey }, {
+            envelopeId, email: s.email, firstName: s.firstName, lastName: s.lastName, role: s.role, order, contactId: input.contactId, onlyOnContact: true, phone: s.phone,
           });
-          // The address left the record since it was read, so it matched someone else.
-          if (linked.contactId !== input.contactId) {
-            throw new HttpError(409, 'The contact changed while the draft was being made. Read the contact again and retry.', 'contact_changed');
-          }
         }
         let template = { inserted_count: 0, skipped_count: 0 };
         if (input.templateId) {

@@ -125,6 +125,68 @@ CREATE TRIGGER trg_esign_document_copy
   FOR EACH ROW WHEN (NEW.source_client_document_id IS NOT NULL)
   EXECUTE FUNCTION public.record_document_copy();
 
+-- As in 0006, with the document on file the PDF was copied from, so no copy is ever stored
+-- without its link.
+DROP FUNCTION public.esign_insert_document_with_pages(uuid, uuid, text, text, bigint, integer);
+CREATE FUNCTION public.esign_insert_document_with_pages(
+  p_envelope_id uuid,
+  p_document_id uuid,
+  p_file_name text,
+  p_storage_path text,
+  p_byte_size bigint,
+  p_page_count integer,
+  p_source_client_document_id uuid DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_status text;
+  v_doc_order integer;
+  v_page_start integer;
+  v_pages jsonb;
+BEGIN
+  IF p_page_count IS NULL OR p_page_count < 1 THEN
+    RAISE EXCEPTION 'page_count must be >= 1' USING ERRCODE = '22023';
+  END IF;
+
+  SELECT e.status INTO v_status FROM public.esign_envelopes e WHERE e.id = p_envelope_id FOR UPDATE;
+  IF v_status IS NULL THEN
+    RAISE EXCEPTION 'envelope not found' USING ERRCODE = 'P0002';
+  END IF;
+  IF v_status <> 'draft' THEN
+    RAISE EXCEPTION 'envelope is not a draft' USING ERRCODE = '55000';
+  END IF;
+
+  SELECT COALESCE(MAX(d."order") + 1, 0) INTO v_doc_order
+    FROM public.esign_envelope_documents d WHERE d.envelope_id = p_envelope_id;
+  SELECT COALESCE(MAX(pg."order") + 1, 0) INTO v_page_start
+    FROM public.esign_envelope_pages pg WHERE pg.envelope_id = p_envelope_id;
+
+  INSERT INTO public.esign_envelope_documents (id, envelope_id, "order", file_name, storage_path, byte_size, page_count, source_client_document_id)
+  VALUES (p_document_id, p_envelope_id, v_doc_order, p_file_name, p_storage_path, p_byte_size, p_page_count, p_source_client_document_id);
+
+  WITH inserted AS (
+    INSERT INTO public.esign_envelope_pages (envelope_id, source_document_id, source_page_index, "order", deleted)
+    SELECT p_envelope_id, p_document_id, i, v_page_start + i, false
+      FROM pg_catalog.generate_series(0, p_page_count - 1) AS i
+    RETURNING id, "order", source_page_index
+  )
+  SELECT COALESCE(
+           jsonb_agg(jsonb_build_object('id', ins.id, 'order', ins."order", 'source_page_index', ins.source_page_index)
+                     ORDER BY ins."order"),
+           '[]'::jsonb)
+    INTO v_pages
+    FROM inserted ins;
+
+  RETURN jsonb_build_object('document_order', v_doc_order, 'pages', v_pages);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.esign_insert_document_with_pages(uuid, uuid, text, text, bigint, integer, uuid)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.esign_insert_document_with_pages(uuid, uuid, text, text, bigint, integer, uuid) TO service_role;
+
 -- ---------------------------------------------------------------------------
 -- The one question
 -- ---------------------------------------------------------------------------

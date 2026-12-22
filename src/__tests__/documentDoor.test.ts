@@ -5,6 +5,7 @@
 // read anywhere but the door fails.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { createDocumentDoor, isDocumentLocked, type DoorClient } from '../../supabase/functions/_shared/document-door';
 
@@ -12,11 +13,38 @@ const DOOR = 'supabase/functions/_shared/document-door.ts';
 /** The owner's browser signs draft page links itself; Storage's own policy asks the lock (0026, tested in db/documentScan.test.ts). */
 const POLICY_COVERED: Record<string, string> = { 'src/features/esign/api.ts': "storage.from('esign-working').createSignedUrls(" };
 
-/** `storage.from(x)` followed by anything but upload, remove or list; or Storage's REST address written out (a public address opens only a public bucket, which neither of these is). */
-const READS = [/\bstorage\s*\??\.\s*from\([^)]*\)(?!\s*\??\.\s*(?:upload|remove|list)\()[^\n]*/g, /storage\/v1\/(?!object\/public\/)[^\n]*/g, /\{[^}\n]*\bstorage\b[^}\n]*\}\s*=\s*(?:service|server|client|getSupabase)[^\n]*/g];
+/** Objects whose `storage` is the e-sign store (lib/storage.ts), which reads through the door, not Supabase's. */
+const ESIGN_STORE = new Set(['deps', 'rt', 'esign']);
+const WRITES = new Set(['upload', 'remove', 'list']);
 
-const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1');
-const reads = (text: string): string[] => READS.flatMap((re) => [...code(text).matchAll(re)].map((m) => m[0]));
+/** Every use of a client's `storage` that is not `.from(x).upload|remove|list(`, and every Storage address written out (a public one opens only a public bucket, which neither of these is). */
+function reads(text: string): string[] {
+  const out: string[] = [];
+  const file = ts.createSourceFile('x.tsx', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const bare = (n: ts.Node): ts.Node => (ts.isNonNullExpression(n) || ts.isParenthesizedExpression(n) || ts.isAsExpression(n) ? bare(n.expression) : n);
+  const plainWrite = (n: ts.Node): boolean => {
+    const from = n.parent;
+    const called = from.parent;
+    return ts.isPropertyAccessExpression(from) && from.name.text === 'from' && ts.isCallExpression(called) && called.expression === from
+      && ts.isPropertyAccessExpression(called.parent) && WRITES.has(called.parent.name.text);
+  };
+  const visit = (n: ts.Node): void => {
+    const named = ts.isPropertyAccessExpression(n) ? n.name.text === 'storage'
+      : ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression) && n.argumentExpression.text === 'storage';
+    if (named) {
+      const owner = bare((n as ts.PropertyAccessExpression | ts.ElementAccessExpression).expression).getText();
+      if (!ESIGN_STORE.has(owner) && !plainWrite(n)) out.push(text.slice(n.getStart(), n.getStart() + 160));
+    } else if (ts.isBindingElement(n) && ((n.propertyName ?? n.name) as ts.Identifier).text === 'storage') {
+      const from = n.parent.parent;
+      if (!(ts.isVariableDeclaration(from) && from.initializer && ESIGN_STORE.has(from.initializer.getText()))) out.push(from.getText());
+    } else if ((ts.isStringLiteralLike(n) || ts.isTemplateHead(n) || ts.isTemplateMiddle(n) || ts.isTemplateTail(n)) && /storage\/v1\/(?!object\/public\/)/.test(n.text)) {
+      out.push(n.getText());
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(file);
+  return out;
+}
 
 function files(dir: string): string[] {
   return readdirSync(dir).flatMap((entry) => {
@@ -46,9 +74,15 @@ describe('one door', () => {
       "const bucket = service.storage.from('client-documents');",
       "client.storage.from('client-documents').copy(a, b)",
       'const { storage } = service;',
+      'const { storage: s } = db;',
+      "const s = service.storage; s.from('client-documents').download(p);",
+      "service['storage'].from('client-documents').download(p)",
+      "service?.storage.from('client-documents').createSignedUrls(p, 60)",
+      "const a = 'sign/*'; service.storage.from('client-documents').download(p); /* x */",
+      "function f({ storage }) {}",
       'fetch(`${url}/storage/v1/object/client-documents/${path}`)',
     ]) expect(reads(text), text).not.toEqual([]);
-    for (const text of ["storage.from('client-documents').upload(p, b)", 'storage\n .from(B)\n .remove(p)', "db.from('client_documents').select('id')", "// storage.from('x').download(p)"]) {
+    for (const text of ["service.storage.from('client-documents').upload(p, b)", 'service.storage\n .from(B)\n .remove(p)', "db.from('client_documents').select('id')", "// service.storage.from('x').download(p)", 'deps.storage.getWorking(p)', 'const { db, storage } = deps;']) {
       expect(reads(text), text).toEqual([]);
     }
   });

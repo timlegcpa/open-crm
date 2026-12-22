@@ -393,6 +393,32 @@ describe('who can be asked to sign, and what', () => {
     expect(await envelopes(c.contact)).toEqual([]);
   });
 
+  it('an address that leaves the contact while the draft is made lands nowhere: no new contact, nothing put back', async () => {
+    for (const [signers, change] of [
+      [['contact'], `UPDATE public.contacts SET email = 'restored-' || email WHERE id = $1`],
+      [['contact', 'spouse'], `UPDATE public.contacts SET spouse_email = NULL WHERE id = $1`],
+    ] as const) {
+      const c = await couple();
+      const document = await fileDocument(c.contact, await form());
+      const before = await w.q(`SELECT count(*) AS n FROM public.contacts`);
+      const put = w.storage.putWorking;
+      w.storage.putWorking = async function (...args: Parameters<typeof put>) {
+        await w.q(change, [c.contact]);
+        return await put.apply(this, args);
+      };
+      let out;
+      try {
+        out = await call('create_esign_draft', { contact_id: c.contact, document_id: document, title: 'X', signers });
+      } finally {
+        w.storage.putWorking = put;
+      }
+      expect([out.isError, out.text]).toEqual([true, expect.stringContaining('contact changed while the draft was being made')]);
+      expect(await envelopes(c.contact)).toEqual([]);
+      expect(await w.q(`SELECT count(*) AS n FROM public.contacts`)).toEqual(before);
+      if (signers.length === 2) expect(await w.q(`SELECT spouse_email FROM public.contacts WHERE id = $1`, [c.contact])).toEqual([{ spouse_email: null }]);
+    }
+  });
+
   it('a storage failure partway leaves no draft, and says so without the cause', async () => {
     const c = await couple();
     const document = await fileDocument(c.contact, await form());

@@ -18,7 +18,7 @@ import { createHandler, HttpError } from '../_shared/handler.ts';
 import { isUuid } from '../_shared/http.ts';
 import type { Logger, LogSink } from '../_shared/log.ts';
 import { MAX_UPLOAD_BYTES, verifyMagicBytes } from '../_shared/magic-bytes.ts';
-import { call, countOf, maybeOne, run, type EsignDb } from '../esign-finalize-envelope/lib/db.ts';
+import { call, countOf, maybeOne, type EsignDb } from '../esign-finalize-envelope/lib/db.ts';
 import { badRequest, envelopeNotFound, notDraft, rpcRefusal } from '../esign-finalize-envelope/lib/errors.ts';
 import type { PdfTools } from '../esign-finalize-envelope/lib/pdf.ts';
 import type { EsignStorage } from '../esign-finalize-envelope/lib/storage.ts';
@@ -116,6 +116,8 @@ export async function addDocument(
       p_storage_path: path,
       p_byte_size: bytes.byteLength,
       p_page_count: pageCount,
+      // With the row, not after it: a lock on the source follows this link to the copy.
+      p_source_client_document_id: input.sourceDocumentId,
     });
   } catch (err) {
     try {
@@ -125,10 +127,6 @@ export async function addDocument(
       log.error('compensation failed; a working object is stranded', cleanupErr, { envelope_id: envelopeId, document_id: documentId });
     }
     throw rpcRefusal(err) ?? err;
-  }
-  if (input.sourceDocumentId) {
-    await run('document source write', deps.db.from('esign_envelope_documents')
-      .update({ source_client_document_id: input.sourceDocumentId }).eq('id', documentId));
   }
 
   return {

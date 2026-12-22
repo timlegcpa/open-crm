@@ -66,5 +66,16 @@ SELECT full_name, email, email_unconfirmed_since IS NOT NULL AS confirm_email,
  ORDER BY full_name;
 ```
 
+An envelope you sent under 1.0 keeps working, also one that went to such an address. This lists
+those still open; void any that went to the wrong person:
+
+```sql
+SELECT e.title, s.email, e.sent_at
+  FROM public.esign_envelopes e
+  JOIN public.esign_envelope_signers s ON s.envelope_id = e.id
+ WHERE e.status IN ('sent', 'partially_signed')
+   AND (s.contact_id IS NULL OR NOT public.contact_address_vouched(s.contact_id, s.email));
+```
+
 Fax, the virus scan, Dropbox and Google Drive stay off until you add their settings
 ([Configuration](docs/configuration.md)).
