@@ -12,6 +12,8 @@
  */
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
+// Asks the server for itself; ScanBadge.test.tsx covers it.
+vi.mock('../ScanBadge', () => ({ ScanBadge: () => null }));
 import ClientOverviewPane from '../explorer/ClientOverviewPane';
 import type { ClientDocument, ClientFolder } from '../types';
 

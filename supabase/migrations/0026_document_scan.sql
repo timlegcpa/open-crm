@@ -4,22 +4,24 @@
 --
 -- Rules this file keeps:
 --   * A file nobody has scanned is never refused. Only a virus found locks one.
---   * The lock is on the STORED OBJECT (document_locks, by storage path), not on a row: one
---     object can back several rows (a copy, a filed fax, a signed PDF for each signer), and a
---     row can be deleted while its object stays. client_documents.virus_name is each row's
---     copy of it, for the screens.
---   * Nothing the app runs lifts a lock: no role it uses may delete one, a later clean result
---     changes nothing, and a new row over a locked object is locked as it is written. A
---     person lifts one in the SQL editor (docs/configuration.md).
---   * The scan's columns are the server's. The owner's browser, which may write the rest of a
---     row, is refused them like a client.
---   * A result counts only for bytes handed out in the last hour, and applies to the stored
---     path they came from. An object is never overwritten (every upload to the bucket refuses
---     an existing path), so that path still holds what was scanned.
+--   * What a scan found is kept by STORED OBJECT (document_scans, by storage path), not on the
+--     document's row: one object can back several rows (a copy, a filed fax, a signed PDF for
+--     each signer), and a row can be deleted while its object stays. An object is never
+--     overwritten (every upload to the bucket refuses an existing path), so a path still holds
+--     the bytes that were scanned.
+--   * It is the owner's to read and the server's to write. A client may read their own
+--     documents' rows, and must not learn from them which rule caught a file: they learn that
+--     it cannot be opened, when they open it.
+--   * Nothing the app runs lifts a lock: no role it uses may delete a scan, a later clean
+--     result changes nothing, and the server is refused a write that would clear one. A person
+--     lifts one in the SQL editor (docs/configuration.md).
+--   * A result counts only for bytes handed out in the last hour.
 --   * Flags are rule names from a fixed list (_shared/document-scan.ts), never words from a
 --     file. They warn; they do not lock.
---   * What was copied from a locked object is locked with it: an envelope made from one, its
---     working files and its signed PDF, asked at the moment of each read.
+--   * What was copied from a locked object is locked with it, through any number of envelopes:
+--     an envelope made from one, its working files, its signed PDF, and an envelope made from
+--     that. It is asked at the moment of each read, of a record of copies (document_copies)
+--     that outlives the envelope, so it holds whichever goes first: the envelope or the scan.
 --
 -- Depends on: 0001_core (is_owner, mfa_session_ok, org_profile, app_settings), 0003_documents,
 -- 0006_esign, 0007_mcp (mcp_audit_row), 0017 and 0018 (the two replaced reads), 0020.
@@ -28,29 +30,32 @@
 -- Tables
 -- ---------------------------------------------------------------------------
 
-ALTER TABLE public.client_documents
-  -- NULL: not scanned yet.
-  ADD COLUMN virus_scanned_at timestamptz,
-  -- What was found. Not null means the file is locked.
-  ADD COLUMN virus_name text CHECK (char_length(virus_name) BETWEEN 1 AND 120),
-  ADD COLUMN injection_risk text NOT NULL DEFAULT 'none' CHECK (injection_risk IN ('none', 'suspect')),
-  ADD COLUMN injection_flags jsonb NOT NULL DEFAULT '[]'::jsonb
-    CHECK (jsonb_typeof(injection_flags) = 'array' AND pg_column_size(injection_flags) <= 4096),
-  ADD COLUMN active_content_flags jsonb NOT NULL DEFAULT '[]'::jsonb
-    CHECK (jsonb_typeof(active_content_flags) = 'array' AND pg_column_size(active_content_flags) <= 4096),
-  ADD CONSTRAINT client_documents_virus_was_scanned CHECK (virus_name IS NULL OR virus_scanned_at IS NOT NULL);
-
-CREATE INDEX idx_client_documents_storage_path ON public.client_documents (storage_path);
-CREATE INDEX idx_client_documents_unscanned ON public.client_documents (created_at) WHERE virus_scanned_at IS NULL;
-
-CREATE TABLE public.document_locks (
+-- No row: not scanned yet.
+CREATE TABLE public.document_scans (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   -- In the client-documents bucket. No foreign key: rows go, the object and its lock stay.
   storage_path text NOT NULL UNIQUE CHECK (char_length(storage_path) BETWEEN 1 AND 1024),
-  virus_name text NOT NULL CHECK (char_length(virus_name) BETWEEN 1 AND 120),
-  locked_at timestamptz NOT NULL DEFAULT now(),
-  -- When the owner's email about it went. NULL: owed.
+  virus_scanned_at timestamptz NOT NULL DEFAULT now(),
+  -- What was found. Not null means the object is locked.
+  virus_name text CHECK (char_length(virus_name) BETWEEN 1 AND 120),
+  injection_risk text NOT NULL DEFAULT 'none' CHECK (injection_risk IN ('none', 'suspect')),
+  injection_flags jsonb NOT NULL DEFAULT '[]'::jsonb
+    CHECK (jsonb_typeof(injection_flags) = 'array' AND pg_column_size(injection_flags) <= 4096),
+  active_content_flags jsonb NOT NULL DEFAULT '[]'::jsonb
+    CHECK (jsonb_typeof(active_content_flags) = 'array' AND pg_column_size(active_content_flags) <= 4096),
+  -- When the owner's email about a lock went. NULL on a locked object: owed.
   alerted_at timestamptz
+);
+CREATE INDEX idx_document_scans_owed ON public.document_scans (virus_scanned_at) WHERE virus_name IS NOT NULL AND alerted_at IS NULL;
+CREATE INDEX idx_client_documents_storage_path ON public.client_documents (storage_path);
+
+-- Which stored object an envelope was made from. Never removed, not even with the envelope:
+-- the signed PDF may stay on file. An envelope that ever held a locked file stays locked,
+-- even if that file is taken off the draft; the owner makes another.
+CREATE TABLE public.document_copies (
+  envelope_id uuid NOT NULL,
+  source_storage_path text NOT NULL,
+  PRIMARY KEY (envelope_id, source_storage_path)
 );
 
 -- What the scanner was last handed for each document: what a result is checked against.
@@ -63,49 +68,69 @@ CREATE TABLE public.document_scan_leases (
   handed_at timestamptz
 );
 
-ALTER TABLE public.document_locks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.document_scans ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.document_copies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.document_scan_leases ENABLE ROW LEVEL SECURITY;
-CREATE POLICY document_locks_mfa_gate ON public.document_locks AS RESTRICTIVE FOR ALL TO authenticated
+CREATE POLICY document_scans_mfa_gate ON public.document_scans AS RESTRICTIVE FOR ALL TO authenticated
+  USING ((SELECT public.mfa_session_ok())) WITH CHECK ((SELECT public.mfa_session_ok()));
+CREATE POLICY document_copies_mfa_gate ON public.document_copies AS RESTRICTIVE FOR ALL TO authenticated
   USING ((SELECT public.mfa_session_ok())) WITH CHECK ((SELECT public.mfa_session_ok()));
 CREATE POLICY document_scan_leases_mfa_gate ON public.document_scan_leases AS RESTRICTIVE FOR ALL TO authenticated
   USING ((SELECT public.mfa_session_ok())) WITH CHECK ((SELECT public.mfa_session_ok()));
-CREATE POLICY document_locks_owner_select ON public.document_locks
+CREATE POLICY document_scans_owner_select ON public.document_scans
+  FOR SELECT TO authenticated USING ((SELECT public.is_owner()));
+CREATE POLICY document_copies_owner_select ON public.document_copies
   FOR SELECT TO authenticated USING ((SELECT public.is_owner()));
 
--- The stored object an envelope's document was copied from. Kept beside the document's id
--- because deleting that document clears the id, and the copy is still a copy.
-ALTER TABLE public.esign_envelope_documents ADD COLUMN source_storage_path text;
--- The rows already there. The draft-only guard is off for this one write: it would refuse a
--- sent envelope's row, and count this as an edit of a draft's.
-ALTER TABLE public.esign_envelope_documents DISABLE TRIGGER trg_esign_documents_draft_only;
-UPDATE public.esign_envelope_documents ed SET source_storage_path = d.storage_path
-  FROM public.client_documents d WHERE d.id = ed.source_client_document_id;
-ALTER TABLE public.esign_envelope_documents ENABLE TRIGGER trg_esign_documents_draft_only;
-
-CREATE FUNCTION public.esign_document_source_path()
+-- Runs as the caller, so current_user says who is writing.
+CREATE FUNCTION public.document_scan_lock_holds()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = ''
 AS $$
 BEGIN
-  IF NEW.source_client_document_id IS NOT NULL THEN
-    SELECT d.storage_path INTO NEW.source_storage_path
-      FROM public.client_documents d WHERE d.id = NEW.source_client_document_id;
+  IF current_user = 'service_role' THEN
+    RAISE EXCEPTION 'A locked document stays locked' USING ERRCODE = '42501';
   END IF;
   RETURN NEW;
 END;
 $$;
 
-CREATE TRIGGER trg_esign_document_source_path
-  BEFORE INSERT OR UPDATE OF source_client_document_id ON public.esign_envelope_documents
-  FOR EACH ROW EXECUTE FUNCTION public.esign_document_source_path();
+CREATE TRIGGER trg_document_scan_lock_holds
+  BEFORE UPDATE ON public.document_scans
+  FOR EACH ROW WHEN (OLD.virus_name IS NOT NULL AND NEW.virus_name IS DISTINCT FROM OLD.virus_name)
+  EXECUTE FUNCTION public.document_scan_lock_holds();
+
+INSERT INTO public.document_copies (envelope_id, source_storage_path)
+SELECT DISTINCT ed.envelope_id, d.storage_path
+  FROM public.esign_envelope_documents ed JOIN public.client_documents d ON d.id = ed.source_client_document_id;
+
+CREATE FUNCTION public.record_document_copy()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+BEGIN
+  INSERT INTO public.document_copies (envelope_id, source_storage_path)
+  SELECT NEW.envelope_id, d.storage_path FROM public.client_documents d WHERE d.id = NEW.source_client_document_id
+  ON CONFLICT DO NOTHING;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER trg_esign_document_copy
+  AFTER INSERT OR UPDATE OF source_client_document_id ON public.esign_envelope_documents
+  FOR EACH ROW WHEN (NEW.source_client_document_id IS NOT NULL)
+  EXECUTE FUNCTION public.record_document_copy();
 
 -- ---------------------------------------------------------------------------
 -- The one question
 -- ---------------------------------------------------------------------------
 
--- Whether a stored object may not be opened: locked itself, or part of an envelope that
--- copied a locked one (esign-working/{envelope}/..., client-documents/{contact}/esign/{envelope}.pdf).
+-- Whether a stored object may not be opened: locked itself, or copied from a locked one by way
+-- of an envelope (esign-working/{envelope}/..., client-documents/{contact}/esign/{envelope}.pdf),
+-- which may itself have been made from another envelope's signed PDF. An envelope's working file
+-- stands or falls with its signed PDF. UNION drops what was seen, so a loop ends.
 -- SECURITY INVOKER: the server and the owner read both tables, and nobody else is told.
 CREATE FUNCTION public.document_object_locked(p_bucket text, p_path text)
 RETURNS boolean
@@ -113,16 +138,18 @@ LANGUAGE sql
 STABLE
 SET search_path = ''
 AS $$
-  SELECT (p_bucket = 'client-documents'
-          AND EXISTS (SELECT 1 FROM public.document_locks l WHERE l.storage_path = p_path))
-      OR EXISTS (
-        SELECT 1
-          FROM public.esign_envelope_documents ed
-          JOIN public.document_locks l ON l.storage_path = ed.source_storage_path
-         WHERE ed.envelope_id = (CASE p_bucket
-                 WHEN 'esign-working' THEN substring(lower(p_path) FROM '^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})/')
-                 WHEN 'client-documents' THEN substring(lower(p_path) FROM '/esign/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.pdf$')
-               END)::uuid);
+  WITH RECURSIVE origin(path) AS (
+    SELECT CASE p_bucket
+             WHEN 'client-documents' THEN p_path
+             WHEN 'esign-working' THEN '/esign/' || split_part(p_path, '/', 1) || '.pdf'
+           END
+    UNION
+    SELECT c.source_storage_path
+      FROM origin o
+      JOIN public.document_copies c
+        ON c.envelope_id = substring(lower(o.path) FROM '/esign/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.pdf$')::uuid
+  )
+  SELECT EXISTS (SELECT 1 FROM origin o JOIN public.document_scans s ON s.storage_path = o.path WHERE s.virus_name IS NOT NULL);
 $$;
 
 -- The same, for a document. NULL when there is no such document.
@@ -146,62 +173,33 @@ CREATE POLICY esign_working_owner_select ON storage.objects
   FOR SELECT TO authenticated
   USING (bucket_id = 'esign-working' AND (SELECT public.is_owner()) AND NOT public.document_object_locked('esign-working', name));
 
--- ---------------------------------------------------------------------------
--- A document's scan facts follow its object
--- ---------------------------------------------------------------------------
-
-DROP TRIGGER trg_client_documents_column_guard ON public.client_documents;
-CREATE TRIGGER trg_client_documents_column_guard
-  BEFORE UPDATE ON public.client_documents
-  FOR EACH ROW EXECUTE FUNCTION public.enforce_client_column_guard(
-    'id', 'contact_id', 'uploaded_by', 'filename', 'storage_path', 'file_size', 'mime_type',
-    'category', 'description', 'encryption_iv', 'encryption_status', 'held_by',
-    'reviewed_at', 'reviewed_by', 'created_at', 'shared_with_contact_id', 'esign_envelope_id',
-    'virus_scanned_at', 'virus_name', 'injection_risk', 'injection_flags', 'active_content_flags');
-
--- A row written over an object takes the object's facts, never the writer's. After that only
--- the server changes them, and not even the server clears a locked one. Runs as the caller,
--- so current_user says who is writing. The advisory lock is the one document_scan_result
--- takes: a copy made at the moment of a lock either is seen by it or sees it.
-CREATE FUNCTION public.client_documents_scan_facts()
-RETURNS trigger
+-- What the owner's screens say about one contact's documents, by document id: the locked, the
+-- flagged and, once scanning is set up, those that wait. Nothing about the rest.
+CREATE FUNCTION public.contact_document_scans(p_contact_id uuid)
+RETURNS jsonb
 LANGUAGE plpgsql
+STABLE
 SET search_path = ''
 AS $$
 DECLARE
-  v_known record;
-  v_lock record;
+  v_set_up boolean;
 BEGIN
-  IF TG_OP = 'INSERT' OR NEW.storage_path IS DISTINCT FROM OLD.storage_path THEN
-    PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('document_object:' || NEW.storage_path, 0));
-    SELECT d.virus_scanned_at, d.injection_risk, d.injection_flags, d.active_content_flags INTO v_known
-      FROM public.client_documents d WHERE d.storage_path = NEW.storage_path AND d.id <> NEW.id
-     ORDER BY d.virus_scanned_at DESC NULLS LAST LIMIT 1;
-    NEW.virus_name := NULL;
-    NEW.virus_scanned_at := v_known.virus_scanned_at;
-    NEW.injection_risk := COALESCE(v_known.injection_risk, 'none');
-    NEW.injection_flags := COALESCE(v_known.injection_flags, '[]'::jsonb);
-    NEW.active_content_flags := COALESCE(v_known.active_content_flags, '[]'::jsonb);
-  ELSIF (NEW.virus_scanned_at, NEW.virus_name, NEW.injection_risk, NEW.injection_flags, NEW.active_content_flags)
-        IS NOT DISTINCT FROM
-        (OLD.virus_scanned_at, OLD.virus_name, OLD.injection_risk, OLD.injection_flags, OLD.active_content_flags) THEN
-    RETURN NEW;
-  ELSIF NOT COALESCE((SELECT r.rolsuper OR r.rolbypassrls FROM pg_catalog.pg_roles r WHERE r.rolname = current_user), false) THEN
-    RAISE EXCEPTION 'The virus scan''s columns are the server''s' USING ERRCODE = '42501';
+  IF NOT public.is_owner() THEN
+    RAISE EXCEPTION 'Not authorized' USING ERRCODE = '42501';
   END IF;
-
-  SELECT l.virus_name, l.locked_at INTO v_lock FROM public.document_locks l WHERE l.storage_path = NEW.storage_path;
-  IF FOUND THEN
-    NEW.virus_name := v_lock.virus_name;
-    NEW.virus_scanned_at := COALESCE(NEW.virus_scanned_at, v_lock.locked_at);
-  END IF;
-  RETURN NEW;
+  v_set_up := EXISTS (SELECT 1 FROM public.app_settings a WHERE a.key = 'document_scan');
+  RETURN (
+    SELECT COALESCE(jsonb_object_agg(f.id, to_jsonb(f) - 'id'), '{}'::jsonb)
+      FROM (SELECT d.id, k.locked, s.virus_name, COALESCE(s.injection_risk, 'none') AS injection_risk,
+                   COALESCE(s.active_content_flags, '[]'::jsonb) AS active_content_flags,
+                   v_set_up AND s.id IS NULL AND NOT k.locked AS waiting
+              FROM public.client_documents d
+              LEFT JOIN public.document_scans s ON s.storage_path = d.storage_path
+             CROSS JOIN LATERAL (SELECT public.document_object_locked('client-documents', d.storage_path) AS locked) k
+             WHERE d.contact_id = p_contact_id) f
+     WHERE f.locked OR f.waiting OR f.injection_risk <> 'none' OR f.active_content_flags <> '[]'::jsonb);
 END;
 $$;
-
-CREATE TRIGGER trg_client_documents_scan_facts
-  BEFORE INSERT OR UPDATE ON public.client_documents
-  FOR EACH ROW EXECUTE FUNCTION public.client_documents_scan_facts();
 
 -- ---------------------------------------------------------------------------
 -- The scanner's three steps (document-scan)
@@ -225,7 +223,7 @@ BEGIN
       FROM (SELECT d.id, d.created_at, s.attempted_at
               FROM public.client_documents d
               LEFT JOIN public.document_scan_leases s ON s.document_id = d.id
-             WHERE d.virus_scanned_at IS NULL AND NOT public.document_object_locked('client-documents', d.storage_path)
+             WHERE NOT EXISTS (SELECT 1 FROM public.document_scans x WHERE x.storage_path = d.storage_path) AND NOT public.document_object_locked('client-documents', d.storage_path)
                AND (s.attempted_at IS NULL OR s.attempted_at < now() - interval '1 hour')
              ORDER BY s.attempted_at NULLS FIRST, d.created_at, d.id
              LIMIT LEAST(GREATEST(COALESCE(p_limit, 25), 1), 25)) w);
@@ -243,7 +241,7 @@ DECLARE
   v_doc record;
 BEGIN
   SELECT d.storage_path, d.encryption_status, d.encryption_iv, d.mime_type, d.original_filename INTO v_doc
-    FROM public.client_documents d WHERE d.id = p_document_id AND d.virus_scanned_at IS NULL;
+    FROM public.client_documents d WHERE d.id = p_document_id AND NOT EXISTS (SELECT 1 FROM public.document_scans x WHERE x.storage_path = d.storage_path);
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
@@ -264,7 +262,7 @@ DECLARE
   v_contact uuid;
 BEGIN
   SELECT d.contact_id INTO v_contact FROM public.client_documents d
-   WHERE d.id = p_document_id AND d.storage_path = p_storage_path AND d.virus_scanned_at IS NULL;
+   WHERE d.id = p_document_id AND d.storage_path = p_storage_path AND NOT EXISTS (SELECT 1 FROM public.document_scans x WHERE x.storage_path = d.storage_path);
   IF NOT FOUND THEN
     RETURN false;
   END IF;
@@ -278,8 +276,7 @@ BEGIN
 END;
 $$;
 
--- What the scan found (p_virus_name NULL: nothing), on every row of the object that was handed
--- out. 'not_handed_out': no bytes of that document left in the last hour, or p_sha256 is not
+-- What the scan found (p_virus_name NULL: nothing) in the object that was handed out. 'not_handed_out': no bytes of that document left in the last hour, or p_sha256 is not
 -- theirs. 'locked': a clean result for a locked file, which changes nothing.
 CREATE FUNCTION public.document_scan_result(
   p_document_id uuid, p_sha256 text, p_virus_name text, p_injection_risk text, p_injection_flags jsonb,
@@ -298,28 +295,24 @@ BEGIN
   IF NOT FOUND THEN
     RETURN 'not_handed_out';
   END IF;
-  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('document_object:' || v_path, 0));
 
-  IF p_virus_name IS NULL THEN
-    IF EXISTS (SELECT 1 FROM public.document_locks l WHERE l.storage_path = v_path) THEN
-      RETURN 'locked';
-    END IF;
-  ELSE
-    INSERT INTO public.document_locks (storage_path, virus_name) VALUES (v_path, p_virus_name)
-    ON CONFLICT (storage_path) DO NOTHING;
-    IF FOUND THEN
-      SELECT COALESCE(array_agg(d.id), ARRAY[]::uuid[]) INTO v_ids
-        FROM (SELECT d0.id FROM public.client_documents d0 WHERE d0.storage_path = v_path ORDER BY d0.id LIMIT 50) d;
-      PERFORM public.mcp_audit_row((SELECT o.system_user_id FROM public.org_profile o), 'document_locked',
-        jsonb_build_object('source', 'scanner', 'document_ids', to_jsonb(v_ids), 'virus_name', p_virus_name), p_ip, p_user_agent);
-    END IF;
+  INSERT INTO public.document_scans AS s (storage_path, virus_name, injection_risk, injection_flags, active_content_flags)
+  VALUES (v_path, p_virus_name, p_injection_risk, p_injection_flags, p_active_content_flags)
+  ON CONFLICT (storage_path) DO UPDATE
+    SET virus_scanned_at = now(), virus_name = EXCLUDED.virus_name, injection_risk = EXCLUDED.injection_risk,
+        injection_flags = EXCLUDED.injection_flags, active_content_flags = EXCLUDED.active_content_flags
+    WHERE s.virus_name IS NULL;
+  IF NOT FOUND THEN
+    -- Locked already. Another virus found in it is no news; a clean result changes nothing.
+    RETURN CASE WHEN p_virus_name IS NULL THEN 'locked' ELSE 'ok' END;
   END IF;
 
-  -- trg_client_documents_scan_facts writes each row's virus_name from the lock.
-  UPDATE public.client_documents
-     SET virus_scanned_at = now(), virus_name = p_virus_name, injection_risk = p_injection_risk,
-         injection_flags = p_injection_flags, active_content_flags = p_active_content_flags
-   WHERE storage_path = v_path;
+  IF p_virus_name IS NOT NULL THEN
+    SELECT COALESCE(array_agg(d.id), ARRAY[]::uuid[]) INTO v_ids
+      FROM (SELECT d0.id FROM public.client_documents d0 WHERE d0.storage_path = v_path ORDER BY d0.id LIMIT 50) d;
+    PERFORM public.mcp_audit_row((SELECT o.system_user_id FROM public.org_profile o), 'document_locked',
+      jsonb_build_object('source', 'scanner', 'document_ids', to_jsonb(v_ids), 'virus_name', p_virus_name), p_ip, p_user_agent);
+  END IF;
   RETURN 'ok';
 END;
 $$;
@@ -337,8 +330,9 @@ SET search_path = ''
 AS $$
   SELECT COALESCE(jsonb_agg(jsonb_build_object('id', l.id, 'virus_name', l.virus_name,
                                                'filename', d.original_filename, 'contact_id', d.contact_id)
-                            ORDER BY l.locked_at, l.id), '[]'::jsonb)
-    FROM (SELECT l0.* FROM public.document_locks l0 WHERE l0.alerted_at IS NULL ORDER BY l0.locked_at, l0.id LIMIT 20) l
+                            ORDER BY l.virus_scanned_at, l.id), '[]'::jsonb)
+    FROM (SELECT l0.* FROM public.document_scans l0 WHERE l0.virus_name IS NOT NULL AND l0.alerted_at IS NULL
+           ORDER BY l0.virus_scanned_at, l0.id LIMIT 20) l
     LEFT JOIN LATERAL (SELECT d0.original_filename, d0.contact_id FROM public.client_documents d0
                         WHERE d0.storage_path = l.storage_path ORDER BY d0.created_at, d0.id LIMIT 1) d ON true;
 $$;
@@ -349,7 +343,7 @@ RETURNS void
 LANGUAGE sql
 SET search_path = ''
 AS $$
-  UPDATE public.document_locks SET alerted_at = now() WHERE id = p_lock_id AND alerted_at IS NULL;
+  UPDATE public.document_scans SET alerted_at = now() WHERE id = p_lock_id AND alerted_at IS NULL;
 $$;
 
 -- How many files have waited more than a day, once a day (UTC) at most; NULL when there is
@@ -373,7 +367,7 @@ BEGIN
   ON CONFLICT (key) DO NOTHING;
   SELECT count(*)::integer, min(d.created_at) INTO v_waiting, v_oldest
     FROM public.client_documents d
-   WHERE d.virus_scanned_at IS NULL AND d.created_at < now() - interval '24 hours'
+   WHERE NOT EXISTS (SELECT 1 FROM public.document_scans x WHERE x.storage_path = d.storage_path) AND d.created_at < now() - interval '24 hours'
      AND NOT public.document_object_locked('client-documents', d.storage_path);
   IF v_waiting = 0 THEN
     RETURN NULL;
@@ -414,11 +408,13 @@ BEGIN
            'file_size', d.file_size, 'mime_type', d.mime_type, 'held_by', d.held_by,
            'reviewed', d.reviewed_at IS NOT NULL, 'created_at', d.created_at,
            'locked', public.document_object_locked('client-documents', d.storage_path),
-           'injection_risk', d.injection_risk, 'injection_flags', d.injection_flags, 'active_content_flags', d.active_content_flags)
+           'injection_risk', COALESCE(s.injection_risk, 'none'), 'injection_flags', COALESCE(s.injection_flags, '[]'::jsonb),
+           'active_content_flags', COALESCE(s.active_content_flags, '[]'::jsonb))
          ORDER BY d.created_at DESC, d.id DESC), '[]'::jsonb)
     INTO v_docs
     FROM (SELECT * FROM public.client_documents d0 WHERE d0.contact_id = p_contact_id
-           ORDER BY d0.created_at DESC, d0.id DESC LIMIT v_limit) d;
+           ORDER BY d0.created_at DESC, d0.id DESC LIMIT v_limit) d
+    LEFT JOIN public.document_scans s ON s.storage_path = d.storage_path;
 
   SELECT count(*)::integer INTO v_folder_total FROM public.client_folders f WHERE f.contact_id = p_contact_id;
   SELECT COALESCE(jsonb_agg(jsonb_build_object('folder_path', f.path, 'held_by', f.held_by) ORDER BY f.held_by, f.path), '[]'::jsonb)
@@ -444,9 +440,11 @@ DECLARE
   v_doc record;
 BEGIN
   SELECT d.id, d.contact_id, d.original_filename, d.mime_type, d.storage_path, d.encryption_status, d.encryption_iv,
-         d.injection_risk, d.injection_flags, d.active_content_flags
+         COALESCE(s.injection_risk, 'none') AS injection_risk, COALESCE(s.injection_flags, '[]'::jsonb) AS injection_flags,
+         COALESCE(s.active_content_flags, '[]'::jsonb) AS active_content_flags
     INTO v_doc
     FROM public.client_documents d
+    LEFT JOIN public.document_scans s ON s.storage_path = d.storage_path
    WHERE d.id = p_document_id;
   IF NOT FOUND THEN
     RETURN jsonb_build_object('outcome', 'not_found');
@@ -475,18 +473,20 @@ $$;
 -- Privileges. The two replaced reads keep what 0017 gave them.
 -- ---------------------------------------------------------------------------
 
-REVOKE ALL ON public.document_locks, public.document_scan_leases FROM PUBLIC, anon, authenticated, service_role;
-GRANT SELECT ON public.document_locks TO authenticated;
--- No DELETE for anyone: that is what makes a lock hold.
-GRANT SELECT, INSERT ON public.document_locks TO service_role;
-GRANT UPDATE (alerted_at) ON public.document_locks TO service_role;
+REVOKE ALL ON public.document_scans, public.document_copies, public.document_scan_leases FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON public.document_scans, public.document_copies TO authenticated;
+-- No DELETE, and no new path for a row: that is what makes a lock hold.
+GRANT SELECT, INSERT ON public.document_scans, public.document_copies TO service_role;
+GRANT UPDATE (virus_scanned_at, virus_name, injection_risk, injection_flags, active_content_flags, alerted_at)
+  ON public.document_scans TO service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.document_scan_leases TO service_role;
 
 REVOKE ALL ON FUNCTION
-  public.esign_document_source_path(),
+  public.document_scan_lock_holds(),
+  public.record_document_copy(),
   public.document_object_locked(text, text),
   public.document_locked(uuid),
-  public.client_documents_scan_facts(),
+  public.contact_document_scans(uuid),
   public.document_scan_next(integer),
   public.document_scan_source(uuid),
   public.document_scan_hand_out(uuid, text, text, text, text),
@@ -496,6 +496,8 @@ REVOKE ALL ON FUNCTION
   public.document_scan_claim_stalled(boolean)
 FROM PUBLIC, anon, authenticated, service_role;
 
+-- Called by the owner's screens, which it refuses to anybody else.
+GRANT EXECUTE ON FUNCTION public.contact_document_scans(uuid) TO authenticated;
 -- Called by the two storage policies as the signed-in owner.
 GRANT EXECUTE ON FUNCTION public.document_object_locked(text, text) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION

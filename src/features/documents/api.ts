@@ -18,6 +18,7 @@
  * pointing at it?" cannot be answered safely at delete time. A row delete strands the
  * object, which is the accepted state: the orphan report lists it and clearing is manual.
  */
+import type { ScanFlags } from '../../../supabase/functions/_shared/document-scan';
 import { z } from 'zod';
 import { getSupabase } from '@/lib/supabase';
 import { fetchAllPaged, PAGE_SIZE, type PageResult } from '@/lib/pagedFetch';
@@ -45,6 +46,8 @@ export const documentKeys = {
   /** All contacts when `contactId` is omitted. */
   unreviewedCount: (contactId?: string) => ['client-documents', 'unreviewed', 'count', contactId ?? 'all'] as const,
   unreviewedDetailed: () => ['client-documents', 'unreviewed', 'detailed'] as const,
+  /** What the virus scan says about one contact's documents (the owner's alone). */
+  scans: (contactId: string) => ['client-documents', 'scans', contactId] as const,
   holders: () => ['client-documents', 'holders'] as const,
 };
 
@@ -100,8 +103,7 @@ export function sortFoldersByName<T extends FolderPathRow>(rows: T[]): T[] {
 
 const DOC_COLUMNS =
   'id, contact_id, uploaded_by, filename, original_filename, storage_path, file_size, mime_type, category, description, ' +
-  'created_at, updated_at, folder_path, held_by, reviewed_at, reviewed_by, encryption_iv, encryption_status, shared_with_contact_id, ' +
-  'virus_scanned_at, virus_name, injection_risk, injection_flags, active_content_flags';
+  'created_at, updated_at, folder_path, held_by, reviewed_at, reviewed_by, encryption_iv, encryption_status, shared_with_contact_id';
 const FOLDER_COLUMNS = 'id, contact_id, parent_path, name, created_at, held_by, reviewed_at, reviewed_by';
 
 // ---------------------------------------------------------------------------
@@ -127,6 +129,22 @@ export async function listDocumentsAtPath(contactId: string, folderPath: string,
   const rows = await readAll<ClientDocument>('client_documents', DOC_COLUMNS, (q) =>
     q.eq('contact_id', contactId).eq('folder_path', folderPath).eq('held_by', heldBy));
   return sortDocumentsByName(rows);
+}
+
+/** What the owner is shown about a document's virus scan. A document with nothing to say has none. */
+export interface DocumentScan extends ScanFlags {
+  locked: boolean;
+  /** Null on a file that is locked because it was made from a locked one. */
+  virus_name: string | null;
+  /** Scanning is set up and this file has not been scanned. */
+  waiting: boolean;
+}
+
+/** By document id. The server refuses anybody but the owner. */
+export async function listDocumentScans(contactId: string): Promise<Record<string, DocumentScan>> {
+  const { data, error } = await getSupabase().rpc('contact_document_scans', { p_contact_id: contactId });
+  if (error) throw error;
+  return data as Record<string, DocumentScan>;
 }
 
 /** One document, or null when it is gone or not the caller's to read. */

@@ -79,7 +79,9 @@ const verdict = (id: string, over: Record<string, unknown> = {}) => ({
   action: 'result', id, status: 'clean', virus_name: null, verdict: 'clean', injection_risk: 'none', injection_flags: [], active_content_flags: [],
   sha256: createHash('sha256').update(PDF).digest('hex'), ...over,
 });
-const row = async (id: string) => (await db.query<Record<string, unknown>>(`SELECT * FROM public.client_documents WHERE id = $1`, [id])).rows[0];
+const row = async (id: string) => (await db.query<Record<string, unknown>>(
+  `SELECT d.*, s.virus_scanned_at, s.virus_name, s.injection_risk, s.injection_flags, s.active_content_flags
+     FROM public.client_documents d LEFT JOIN public.document_scans s USING (storage_path) WHERE d.id = $1`, [id])).rows[0];
 async function infect(id: string) {
   expect((await ask({ action: 'file', id })).status).toBe(200);
   expect((await ask(verdict(id, { status: 'infected', virus_name: 'Test.Virus-1' }))).status).toBe(200);

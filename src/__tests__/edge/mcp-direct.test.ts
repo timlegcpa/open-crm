@@ -137,7 +137,7 @@ beforeEach(async () => {
 });
 
 describe('a document a virus was found in', () => {
-  const lock = (id: string) => db.query(`INSERT INTO public.document_locks (storage_path, virus_name) SELECT storage_path, 'Test.Virus-1' FROM public.client_documents WHERE id = $1`, [id]);
+  const lock = (id: string) => db.query(`INSERT INTO public.document_scans (storage_path, virus_name) SELECT storage_path, 'Test.Virus-1' FROM public.client_documents WHERE id = $1`, [id]);
   const fax = { fax_number: '555-555-0142' };
   const email = { subject: 'Your file', body: 'Here it is.' };
 

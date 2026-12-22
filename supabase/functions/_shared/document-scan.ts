@@ -45,17 +45,15 @@ export function cleanScanFlags(raw: unknown): ScanFlag[] | null {
     .map(([flag, severity]) => ({ flag, severity: SEVERITIES[severity] }));
 }
 
-/** A row's scan columns. Any may be missing (an older reader, a fixture): that says nothing. */
-export interface ScanFacts {
-  virus_scanned_at?: string | null;
-  virus_name?: string | null;
+/** What a scan flagged in a file. Any may be missing: that says nothing. */
+export interface ScanFlags {
   injection_risk?: string | null;
   injection_flags?: unknown;
   active_content_flags?: unknown;
 }
 
 /** Text aimed at an AI model, or active content of high severity. */
-export function isSuspicious(doc: ScanFacts): boolean {
+export function isSuspicious(doc: ScanFlags): boolean {
   return doc.injection_risk === 'suspect' || (cleanScanFlags(doc.active_content_flags) ?? []).some((f) => f.severity === 'high');
 }
 
@@ -64,7 +62,7 @@ const SUSPICIOUS_WARNING =
 export const LOCKED_WARNING = 'Locked: the virus scan found a virus in this file. It cannot be opened, sent or linked. Tell your user.';
 
 /** What an assistant is told beside a file: fixed words and rule names, nothing out of the file. */
-export function scanNotes(doc: ScanFacts & { locked?: boolean }): Record<string, unknown> {
+export function scanNotes(doc: ScanFlags & { locked?: boolean }): Record<string, unknown> {
   return {
     ...(doc.locked ? { locked: true, locked_warning: LOCKED_WARNING } : {}),
     ...(isSuspicious(doc)

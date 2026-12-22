@@ -184,7 +184,7 @@ beforeEach(() => {
 });
 
 describe('a document a virus was found in', () => {
-  const lock = (document: string) => w.q(`INSERT INTO public.document_locks (storage_path, virus_name) SELECT storage_path, 'Test.Virus-1' FROM public.client_documents WHERE id = $1`, [document]);
+  const lock = (document: string) => w.q(`INSERT INTO public.document_scans (storage_path, virus_name) SELECT storage_path, 'Test.Virus-1' FROM public.client_documents WHERE id = $1`, [document]);
 
   it('makes no draft', async () => {
     const c = await couple();

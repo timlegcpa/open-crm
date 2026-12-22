@@ -16,6 +16,7 @@ const SECTION_OPTIONS: ReadonlyArray<{ value: Section; label: string }> = [
 ];
 
 export interface WorkstationRailProps {
+  contactId: string;
   groups: WorkstationGroup[];
   activeId: string | null;
   scope: WorkstationScope;
@@ -30,6 +31,7 @@ export interface WorkstationRailProps {
 const DRAG_TYPE = 'application/x-document-id';
 
 export default function WorkstationRail({
+  contactId,
   groups,
   activeId,
   scope,
@@ -160,7 +162,7 @@ export default function WorkstationRail({
                         </span>
                       )}
                       <span className="min-w-0 flex-1 truncate">{doc.name}</span>
-                      <ScanBadge doc={doc.scan} />
+                      <ScanBadge contactId={contactId} docId={doc.id} />
                     </Button>
                   );
                 })}

@@ -19,7 +19,6 @@ function doc(over: Partial<WorkstationDoc> & { id: string }): WorkstationDoc {
     folderPath: '/',
     reviewedAt: null,
     createdAt: null,
-    scan: {},
     ...over,
   };
 }
@@ -42,7 +41,6 @@ describe('toWorkstationDoc', () => {
       folderPath: '/Statements/',
       reviewedAt: '2026-07-28T00:00:00Z',
       createdAt: '2026-07-01T00:00:00Z',
-      scan: {},
     });
   });
 

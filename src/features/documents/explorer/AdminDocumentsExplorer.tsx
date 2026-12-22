@@ -316,7 +316,6 @@ export default function AdminDocumentsExplorer({
       id: file.id,
       name: file.original_filename,
       mimeType: file.mime_type,
-      scan: file,
       reviewedAt: file.reviewed_at ?? null,
       folderPath: file.folder_path,
     });
@@ -570,7 +569,6 @@ export default function AdminDocumentsExplorer({
       id: file.id,
       name: file.original_filename,
       mimeType: file.mime_type,
-      scan: file,
       reviewedAt: file.reviewed_at ?? null,
       folderPath: file.folder_path,
     });
@@ -744,7 +742,7 @@ export default function AdminDocumentsExplorer({
                 <DocumentViewer
                   docId={state.previewTarget.id}
                   name={state.previewTarget.name}
-                  badge={<ScanBadge doc={state.previewTarget.scan} />}
+                  badge={state.selectedClientId && <ScanBadge contactId={state.selectedClientId} docId={state.previewTarget.id} />}
                   fallbackMimeType={state.previewTarget.mimeType}
                   onClose={() => state.setPreviewTarget(null)}
                   onDownload={downloadPreviewTarget}
@@ -793,7 +791,7 @@ export default function AdminDocumentsExplorer({
             <DocumentViewer
               docId={state.previewTarget.id}
               name={state.previewTarget.name}
-              badge={<ScanBadge doc={state.previewTarget.scan} />}
+              badge={state.selectedClientId && <ScanBadge contactId={state.selectedClientId} docId={state.previewTarget.id} />}
               fallbackMimeType={state.previewTarget.mimeType}
               onClose={() => state.setPreviewTarget(null)}
               onDownload={downloadPreviewTarget}

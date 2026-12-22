@@ -388,6 +388,7 @@ export default function DocumentWorkstation({
 
   const railNode = (
     <WorkstationRail
+      contactId={contactId}
       onMoveDoc={moveDocTo}
       groups={groups}
       activeId={activeId}
@@ -488,7 +489,7 @@ export default function DocumentWorkstation({
               {folderLabel(activeDoc.folderPath)} · {activeDoc.name}
             </span>
           )}
-          {activeDoc && <ScanBadge doc={activeDoc.scan} />}
+          {activeDoc && <ScanBadge contactId={contactId} docId={activeDoc.id} />}
         </div>
 
         {/* Document traversal. The arrow keys have always done this; nothing on

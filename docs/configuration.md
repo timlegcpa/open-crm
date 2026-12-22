@@ -150,7 +150,7 @@ writes no file.
 
 What it does: a file in which a virus is found is locked. Nobody can open, download, fax, email
 or send it for signature, in the CRM, the portal or through the AI connector, and envelopes made
-from it are locked too. You get one email about it. If files wait more than a day you get one
+from it, with their signed PDFs, are locked too, even after an envelope is deleted. You get one email about it. If files wait more than a day you get one
 email a day, from the daily digest schedule (`npm run schedules:install`). A file not scanned yet
 opens as usual, whether or not the scanner runs.
 
@@ -170,11 +170,12 @@ What it does not do:
 editor, with the document's id from its address in the CRM (`/documents/<id>`):
 
 ```sql
-delete from public.document_locks
- where storage_path = (select storage_path from public.client_documents where id = '<id>');
-update public.client_documents set virus_name = null
+update public.document_scans set virus_name = null
  where storage_path = (select storage_path from public.client_documents where id = '<id>');
 ```
+
+A file that is locked because it was made from another (a signed PDF) opens again once the lock
+on that other file is lifted.
 
 ## Script inputs
 

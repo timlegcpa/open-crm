@@ -3,55 +3,53 @@ import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { EdgeError } from '@/lib/edge';
 
-const asked = vi.fn();
-let setting: { data: unknown; error: unknown };
-vi.mock('@/lib/supabase', () => ({
-  getSupabase: () => ({ from: (table: string) => ({ select: () => ({ eq: (_c: string, key: string) => ({ maybeSingle: async () => { asked(table, key); return setting; } }) }) }) }),
-}));
+const rpc = vi.fn();
+vi.mock('@/lib/supabase', () => ({ getSupabase: () => ({ rpc }) }));
 
 import { ScanBadge } from '../ScanBadge';
 import DocumentViewer from '../viewer/DocumentViewer';
 
-type Doc = Parameters<typeof ScanBadge>[0]['doc'];
-const show = (doc: Doc) =>
-  render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><ScanBadge doc={doc} /></QueryClientProvider>);
-const waiting: Doc = { virus_scanned_at: null, virus_name: null, injection_risk: 'none', injection_flags: [], active_content_flags: [] };
-const scanned: Doc = { ...waiting, virus_scanned_at: '2026-12-22T00:00:00Z' };
+const nothing = { locked: false, virus_name: null, injection_risk: 'none', active_content_flags: [], waiting: false };
+const show = (...ids: string[]) =>
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      {ids.map((id) => <ScanBadge key={id} contactId="c" docId={id} />)}
+    </QueryClientProvider>,
+  );
 
-beforeEach(() => {
-  asked.mockClear();
-  setting = { data: null, error: null };
-});
+beforeEach(() => rpc.mockReset());
 
 describe('ScanBadge', () => {
-  it('with no scanner set up, or when that cannot be told, an unscanned file looks as it always did', async () => {
-    for (const answer of [{ data: null, error: null }, { data: null, error: { message: 'down' } }]) {
-      setting = answer;
-      asked.mockClear();
-      const { container, unmount } = show(waiting);
-      await waitFor(() => expect(asked).toHaveBeenCalledWith('app_settings', 'document_scan'));
+  it('labels what the server names, with one request for the whole list', async () => {
+    rpc.mockResolvedValue({
+      data: {
+        virus: { ...nothing, locked: true, virus_name: 'Test.Virus-1', injection_risk: 'suspect' },
+        made: { ...nothing, locked: true },
+        text: { ...nothing, injection_risk: 'suspect' },
+        script: { ...nothing, active_content_flags: [{ flag: 'pdf_javascript', severity: 'high' }] },
+        mild: { ...nothing, active_content_flags: [{ flag: 'pdf_open_action', severity: 'low' }] },
+        waits: { ...nothing, waiting: true },
+      },
+      error: null,
+    });
+    const { container } = show('virus', 'made', 'text', 'script', 'mild', 'waits', 'clean');
+    const locked = await screen.findAllByText('Infected, locked');
+    expect(locked.map((b) => b.title)).toEqual([expect.stringContaining('Test.Virus-1'), expect.stringContaining('made from one')]);
+    expect(screen.getAllByText('Suspicious content')).toHaveLength(2);
+    expect(screen.getAllByText('Not scanned yet')).toHaveLength(1);
+    expect(container.children).toHaveLength(5);
+    expect(rpc.mock.calls).toEqual([['contact_document_scans', { p_contact_id: 'c' }]]);
+  });
+
+  it('shows nothing when there is nothing to say, or it cannot be told', async () => {
+    for (const answer of [{ data: {}, error: null }, { data: null, error: { message: 'down' } }]) {
+      rpc.mockReset().mockResolvedValue(answer);
+      const { container, unmount } = show('a');
+      await waitFor(() => expect(rpc).toHaveBeenCalled());
       await new Promise((r) => setTimeout(r, 0));
       expect(container).toBeEmptyDOMElement();
       unmount();
     }
-  });
-
-  it('says a file waits only once a scanner is set up', async () => {
-    setting = { data: { key: 'document_scan' }, error: null };
-    show(waiting);
-    expect(await screen.findByText('Not scanned yet')).toBeInTheDocument();
-  });
-
-  it('labels what was found, and nothing on a clean file or a row read without its scan', () => {
-    show({ ...scanned, virus_name: 'Test.Virus-1', injection_risk: 'suspect' });
-    expect(screen.getByText('Infected, locked')).toHaveAttribute('title', expect.stringContaining('Test.Virus-1'));
-    show({ ...scanned, injection_risk: 'suspect' });
-    show({ ...scanned, active_content_flags: [{ flag: 'pdf_javascript', severity: 'high' }] });
-    expect(screen.getAllByText('Suspicious content')).toHaveLength(2);
-    for (const doc of [scanned, {}, { ...scanned, active_content_flags: [{ flag: 'pdf_open_action', severity: 'low' }] }]) {
-      expect(show(doc).container).toBeEmptyDOMElement();
-    }
-    expect(asked).not.toHaveBeenCalled();
   });
 });
 

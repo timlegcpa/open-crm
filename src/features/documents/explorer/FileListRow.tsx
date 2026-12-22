@@ -348,7 +348,7 @@ function FileListRow({
               Shared
             </ToneBadge>
           )}
-          {fileDoc && <ScanBadge doc={fileDoc} />}
+          {fileDoc && <ScanBadge contactId={fileDoc.contact_id} docId={fileDoc.id} />}
           </div>
         </TableCell>
 

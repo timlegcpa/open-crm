@@ -91,7 +91,7 @@ describe('esign-upload-document', () => {
     expect((await upload(body)).status).toBe(200);
     const locked = async () => (await w.q<{ r: boolean }>(`SELECT public.document_object_locked('esign-working', $1) AS r`, [`${env}/source.pdf`]))[0].r;
     expect(await locked()).toBe(false);
-    await w.q(`INSERT INTO public.document_locks (storage_path, virus_name) VALUES ($1, 'Test.Virus-1')`, [`stored/${id}.pdf`]);
+    await w.q(`INSERT INTO public.document_scans (storage_path, virus_name) VALUES ($1, 'Test.Virus-1')`, [`stored/${id}.pdf`]);
     expect(await locked()).toBe(true);
     const odd = form(env, await makePdf(1));
     odd.append('document_id', 'x');

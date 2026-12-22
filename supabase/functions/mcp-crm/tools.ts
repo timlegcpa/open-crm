@@ -99,7 +99,7 @@
 
 import { deleteContact, type ContactDeleteOps } from '../_shared/contact-delete.ts';
 import { DOCUMENT_LOCKED, isDocumentLocked } from '../_shared/document-door.ts';
-import { LOCKED_WARNING, scanNotes, type ScanFacts } from '../_shared/document-scan.ts';
+import { LOCKED_WARNING, scanNotes, type ScanFlags } from '../_shared/document-scan.ts';
 import { isUuid } from '../_shared/http.ts';
 import { parseE164 } from '../esign-finalize-envelope/lib/phone.ts';
 import { stripControl } from '../esign-finalize-envelope/lib/text.ts';
@@ -3309,7 +3309,7 @@ export async function callTool(name: string, args: Record<string, unknown>, ctx:
     const { data, error } = await rpc('mcp_list_documents', { p_contact_id: args.contact_id, p_limit: limit });
     if (error) throw error;
     if (!data) return toolError(NO_CONTACT);
-    const listed = data as { documents: Array<ScanFacts & { locked: boolean }> };
+    const listed = data as { documents: Array<ScanFlags & { locked: boolean }> };
     return toolText({
       ...UNTRUSTED,
       ...listed,
@@ -3327,7 +3327,7 @@ export async function callTool(name: string, args: Record<string, unknown>, ctx:
     const doc = data as {
       outcome?: string; document_id: string; filename: string; mime_type: string;
       storage_path: string; encryption_status: string; encryption_iv: string | null;
-    } & ScanFacts | null;
+    } & ScanFlags | null;
     if (doc?.outcome === 'not_found') return toolError('No document with that id. List them again with list_documents.');
     if (doc?.outcome === 'not_text') {
       return toolError(`That file is ${doc.mime_type}, so its contents are not returned here; only plain text and CSV are. It opens in the CRM's document viewer.`);

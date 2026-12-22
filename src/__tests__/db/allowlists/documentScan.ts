@@ -1,8 +1,11 @@
 import type { DomainAllowlist } from './types';
 
-/** 0026_document_scan. The owner's session asks the lock question through the two storage policies. */
+/**
+ * 0026_document_scan. The owner's session asks the lock question through the two storage
+ * policies, and the documents screens ask for the labels, which are refused to a client.
+ */
 export const allowlist: DomainAllowlist = {
-  authenticatedCallable: ['document_object_locked(text,text)'],
+  authenticatedCallable: ['document_object_locked(text,text)', 'contact_document_scans(uuid)'],
   serverRpcs: [
     'document_locked(uuid)',
     'document_scan_next(integer)',
