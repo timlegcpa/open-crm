@@ -71,13 +71,13 @@ describe('esign-resolve-token', () => {
   });
 
   it('answers a signer with no linked contact, by address alone', async () => {
-    const { signers } = await seedSentEnvelope(w, { signers: [{ email: 'alan@example.com' }] });
+    const { signers } = await seedSentEnvelope(w, { signers: [{ email: 'alan@example.com', contactId: null }] });
     const body = await (await resolve(signers[0].token)).json();
     expect(body.signer).toMatchObject({ first_name: null, last_name: null, email: 'alan@example.com' });
   });
 
   it('names each terminal state, declines ahead of the expiry they cause', async () => {
-    const make = async () => (await seedSentEnvelope(w, { title: 'Lease', signers: [{ email: 'ada@example.com' }, { email: 'alan@example.com' }] }));
+    const make = async () => (await seedSentEnvelope(w, { title: 'Lease', signers: [{ email: 'ada@example.com', contactId: null }, { email: 'alan@example.com', contactId: null }] }));
     const cases: Array<[string, (e: Awaited<ReturnType<typeof make>>) => Promise<unknown>, number]> = [
       ['already_signed', (e) => w.q(`UPDATE public.esign_envelope_signers SET status = 'signed', signed_at = now() WHERE id = $1`, [e.signers[0].id]), 0],
       ['declined', (e) => w.q(`UPDATE public.esign_envelope_signers SET status = 'declined' WHERE id = $1`, [e.signers[0].id]), 0],

@@ -107,6 +107,9 @@ describe('esign-send-envelope', () => {
     await w.q(`UPDATE public.contacts SET email = 'right@example.com' WHERE id = $1`, [contactId]);
     await w.q(`DELETE FROM public.contact_emails WHERE contact_id = $1 AND email = 'planted@example.com'`, [contactId]);
     expect((await send(draft.envelopeId)).status).toBe(400);
+    // Nor once that contact is gone.
+    await w.q(`UPDATE public.esign_envelope_signers SET contact_id = NULL WHERE envelope_id = $1`, [draft.envelopeId]);
+    expect((await send(draft.envelopeId)).status).toBe(400);
     expect(w.emails.length).toBe(before);
   });
 

@@ -165,7 +165,7 @@ export async function sendEnvelope(
   const badIndexes = [...new Set(fields.filter((f) => f.page_index >= pages.length).map((f) => f.page_index))];
   for (const i of badIndexes) problems.push(`A field is on page ${i + 1}, which this envelope does not have.`);
   if (high) for (const s of signers) if (!s.phone_last_four) problems.push(`Signer ${s.email} needs a phone number for text message verification.`);
-  for (const s of signers) if (s.contact_id && !(await addressVouched(db, s.contact_id, s.email))) problems.push(addressNotVouchedText(s.email));
+  for (const s of signers) if (!s.contact_id || !(await addressVouched(db, s.contact_id, s.email))) problems.push(addressNotVouchedText(s.email));
   if (problems.length > 0) {
     return {
       error: problems.length === 1 ? problems[0] : `This envelope has ${problems.length} problems to fix before it can be sent.`,

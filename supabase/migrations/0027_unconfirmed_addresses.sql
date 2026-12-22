@@ -273,6 +273,43 @@ BEGIN
 END;
 $$;
 
+-- As in 0012, with the address asked about again when the invitation is accepted.
+CREATE OR REPLACE FUNCTION public.link_portal_invitation(p_invitation_id uuid, p_user_id uuid)
+RETURNS uuid
+LANGUAGE plpgsql
+SET search_path = ''
+AS $$
+DECLARE
+  v_invite public.portal_invitations;
+  v_account uuid;
+BEGIN
+  -- Locked and re-checked here, in the link's own transaction: a revoke, a reissue or the
+  -- expiry that lands between the caller's check and this link must still refuse it.
+  SELECT * INTO v_invite FROM public.portal_invitations i WHERE i.id = p_invitation_id FOR UPDATE;
+  IF NOT FOUND OR v_invite.status <> 'pending' OR v_invite.expires_at <= now() THEN
+    RETURN NULL;
+  END IF;
+  -- The invitation may be older than the owner's correction, or than the mark.
+  IF NOT public.contact_address_vouched(v_invite.contact_id, v_invite.email) THEN
+    RETURN NULL;
+  END IF;
+  UPDATE public.client_portal_accounts a
+     SET user_id = p_user_id, status = 'active', activated_at = now()
+   WHERE a.id = (
+           SELECT c.id FROM public.client_portal_accounts c
+           WHERE c.contact_id = v_invite.contact_id
+             AND c.status IN ('invited', 'active')
+             AND lower(c.invited_email) = lower(v_invite.email)
+             AND c.user_id IS NULL
+           ORDER BY c.invited_at DESC, c.id
+           LIMIT 1)
+     AND a.user_id IS NULL
+     AND a.delete_claim IS NULL
+  RETURNING a.id INTO v_account;
+  RETURN v_account;
+END;
+$$;
+
 -- Leads already here. One who signs in to the portal was invited by the owner, so theirs stands.
 UPDATE public.contacts c SET email_unconfirmed_since = now()
  WHERE c.source = 'lead_intake' AND c.email IS NOT NULL AND c.email_unconfirmed_since IS NULL
@@ -301,3 +338,7 @@ UPDATE public.contact_emails e
   FROM public.contacts c
  WHERE e.contact_id = c.id AND e.unconfirmed_since IS NULL
    AND CASE e.kind WHEN 'primary' THEN c.email_unconfirmed_since ELSE c.spouse_email_unconfirmed_since END IS NOT NULL;
+
+-- An invitation still open to such an address is withdrawn.
+UPDATE public.portal_invitations i SET status = 'revoked'
+ WHERE i.status = 'pending' AND NOT public.contact_address_vouched(i.contact_id, i.email);

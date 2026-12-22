@@ -85,7 +85,7 @@ export async function resendInvite(
 
   const mailer = await createMailer(deps, log);
   await input.recheck?.();
-  if (signer.contact_id && !(await addressVouched(db, signer.contact_id, signer.email))) {
+  if (!signer.contact_id || !(await addressVouched(db, signer.contact_id, signer.email))) {
     throw new HttpError(409, addressNotVouchedText(signer.email), 'address_unconfirmed');
   }
   const { token, hash } = await newToken();

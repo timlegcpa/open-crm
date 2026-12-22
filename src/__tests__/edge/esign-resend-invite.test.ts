@@ -79,6 +79,10 @@ describe('esign-resend-invite', () => {
     expect(w.emails.length).toBe(before);
     const [s] = await w.q<{ token_hash: string }>(`SELECT token_hash FROM public.esign_envelope_signers WHERE id = $1`, [signers[0].id]);
     expect(s.token_hash).toBe(await sha256Hex(signers[0].token));
+    // Nor once that contact is gone.
+    const orphan = await seedSentEnvelope(w, { signers: [{ email: 'planted-later@example.com', contactId: null }] });
+    expect((await resend({ envelope_id: orphan.envelopeId, signer_id: orphan.signers[0].id })).status).toBe(409);
+    expect(w.emails.length).toBe(before);
   });
 
   it('never shortens a link that already lives longer', async () => {
